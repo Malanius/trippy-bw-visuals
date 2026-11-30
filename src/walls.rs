@@ -36,6 +36,11 @@ pub struct WallConfig {
     /// Fade-in and fade-out duration in seconds, capped to a fraction of the
     /// rectangle's lifetime so short-lived ones still reach full white.
     pub fade: f32,
+    /// Most rectangles allowed to merge into one connected white shape.
+    pub max_cluster: usize,
+    /// Placement attempts per spawn before giving up when every spot would
+    /// grow a shape past `max_cluster`.
+    pub placement_attempts: usize,
 }
 
 impl Default for WallConfig {
@@ -51,6 +56,8 @@ impl Default for WallConfig {
             life_min: 0.4,
             life_max: 3.0,
             fade: 0.15,
+            max_cluster: 3,
+            placement_attempts: 12,
         }
     }
 }
@@ -141,14 +148,29 @@ impl Walls {
         }
     }
 
+    /// Tries random placements until one keeps every merged shape within
+    /// `max_cluster` rectangles. Returns `None` (spawn skipped) if none fit.
+    fn spawn_fitting(&self, side: f32, born: f64, rate: f32) -> Option<WallRect> {
+        let spans: Vec<(f32, f32)> = self
+            .rects
+            .iter()
+            .filter(|r| r.side == side)
+            .map(|r| (r.z0, r.z1))
+            .collect();
+        (0..self.cfg.placement_attempts)
+            .map(|_| self.spawn(side, born, rate))
+            .find(|r| cluster_size_with(&spans, (r.z0, r.z1)) <= self.cfg.max_cluster)
+    }
+
     /// Advances time by `dt`. `rate` scales spawn frequency up and lifetimes down.
     pub fn update(&mut self, dt: f32, rate: f32) {
         // Clamp so a stalled frame doesn't trigger a burst of spawns.
         self.time += dt.min(0.1) as f64;
         for (i, side) in [-1.0, 1.0].into_iter().enumerate() {
             while self.next_spawn[i] <= self.time {
-                let rect = self.spawn(side, self.next_spawn[i], rate);
-                self.rects.push(rect);
+                if let Some(rect) = self.spawn_fitting(side, self.next_spawn[i], rate) {
+                    self.rects.push(rect);
+                }
                 self.next_spawn[i] += self.gap(rate);
             }
         }
@@ -168,5 +190,63 @@ impl Walls {
             let color = Color::new(SURFACE.r * b, SURFACE.g * b, SURFACE.b * b, 1.0);
             corridor::draw_world_quad(proj, r.corners(), color);
         }
+    }
+}
+
+/// Number of rectangles in the merged shape a new span would belong to.
+///
+/// All rectangles are vertically centred, so on one wall two of them overlap
+/// exactly when their depth spans overlap. That reduces merged shapes to
+/// connected runs of 1D intervals. The new span may bridge several runs, so the
+/// result is the sum of every run it touches, plus itself.
+fn cluster_size_with(spans: &[(f32, f32)], new: (f32, f32)) -> usize {
+    let mut sorted = spans.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut total = 1;
+    // Current run: (end, count).
+    let mut run: Option<(f32, f32, usize)> = None;
+    let mut flush = |r: (f32, f32, usize)| {
+        if r.0 <= new.1 && new.0 <= r.1 {
+            total += r.2;
+        }
+    };
+    for &(z0, z1) in &sorted {
+        run = match run {
+            Some((s, e, n)) if z0 <= e => Some((s, e.max(z1), n + 1)),
+            Some(r) => {
+                flush(r);
+                Some((z0, z1, 1))
+            }
+            None => Some((z0, z1, 1)),
+        };
+    }
+    if let Some(r) = run {
+        flush(r);
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cluster_size_with;
+
+    #[test]
+    fn isolated_span_is_alone() {
+        assert_eq!(cluster_size_with(&[(0.0, 1.0)], (2.0, 3.0)), 1);
+    }
+
+    #[test]
+    fn counts_whole_run_not_just_direct_overlaps() {
+        // A-B-C chain; new span only touches C but joins all three.
+        let spans = [(0.0, 1.0), (0.9, 2.0), (1.9, 3.0)];
+        assert_eq!(cluster_size_with(&spans, (2.5, 4.0)), 4);
+    }
+
+    #[test]
+    fn bridging_two_runs_sums_them() {
+        let spans = [(0.0, 1.0), (0.5, 1.5), (3.0, 4.0)];
+        assert_eq!(cluster_size_with(&spans, (1.2, 3.5)), 4);
+        assert_eq!(cluster_size_with(&spans, (2.0, 2.5)), 1);
     }
 }
