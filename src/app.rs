@@ -15,6 +15,9 @@ use crate::walls::{Crowding, Pace, Walls};
 /// scaled into the window, so the look (and exports) are resolution-stable.
 pub const CANVAS_SIZE: u16 = 1080;
 
+/// Longest simulation step taken for a single frame, in seconds.
+const MAX_FRAME_TIME: f32 = 0.1;
+
 /// Window-level toggles.
 #[derive(Default)]
 struct View {
@@ -164,10 +167,14 @@ impl App {
 
     /// Steps the simulation for this frame.
     pub fn advance(&mut self) -> Frame {
+        // One cap for everything: after a stall (window drag, suspend, the
+        // first frame after startup) the spiral, tempo and walls all advance
+        // by the same short step instead of jumping.
+        let frame_time = get_frame_time().min(MAX_FRAME_TIME);
         let (dt, capture) = if self.view.paused {
             (0.0, false)
         } else {
-            self.recorder.advance(get_frame_time())
+            self.recorder.advance(frame_time)
         };
         self.tempo.update(dt);
         let spiral_mult = self.spiral.multiplier(&self.tempo);

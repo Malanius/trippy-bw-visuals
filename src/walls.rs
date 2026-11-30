@@ -258,10 +258,10 @@ impl Walls {
             .find(|r| cluster_size_with(&spans, (r.z0, r.z1)) <= usize::from(pace.max_cluster))
     }
 
-    /// Advances time by `dt`.
+    /// Advances time by `dt`. The caller keeps `dt` short (see
+    /// `app::MAX_FRAME_TIME`), so a stalled frame doesn't spawn a burst.
     pub fn update(&mut self, dt: f32, pace: Pace) {
-        // Clamp so a stalled frame doesn't trigger a burst of spawns.
-        let dt = f64::from(dt.min(0.1));
+        let dt = f64::from(dt);
         self.time += dt;
         self.spawn_clock += dt * f64::from(pace.spawn_rate);
         for (i, side) in Side::BOTH.into_iter().enumerate() {
