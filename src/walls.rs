@@ -2,8 +2,12 @@
 //!
 //! Rectangles live in wall space: depth `z` along the corridor and height `y`.
 //! They are projected every frame, so perspective, shrinking toward the
-//! vanishing point and overflowing past the near edge all come for free. White
-//! on black means overlapping rectangles simply merge into one shape.
+//! vanishing point and overflowing past the near edge all come for free.
+//!
+//! Rectangles fade in and out quickly. To keep overlaps merging into a single
+//! shape mid-fade (instead of brightening where they stack), each is drawn as an
+//! opaque grey, dimmest first: wherever they overlap the brightest wins, which is
+//! a max-blend done with draw order.
 
 use macroquad::prelude::*;
 use macroquad::rand::gen_range;
@@ -18,6 +22,7 @@ pub struct WallConfig {
     /// Farthest depth a rectangle may start at (effectively the vanishing point).
     pub far_z: f32,
     /// Gap kept between a rectangle and the floor/ceiling (world units, wall is 2 tall).
+    /// Rectangles are centred vertically on the wall.
     pub margin: f32,
     pub height_min: f32,
     pub height_max: f32,
@@ -28,6 +33,9 @@ pub struct WallConfig {
     /// Lifetime range in seconds at rate 1.0.
     pub life_min: f32,
     pub life_max: f32,
+    /// Fade-in and fade-out duration in seconds, capped to a fraction of the
+    /// rectangle's lifetime so short-lived ones still reach full white.
+    pub fade: f32,
 }
 
 impl Default for WallConfig {
@@ -35,13 +43,14 @@ impl Default for WallConfig {
         Self {
             near_z: 0.6,
             far_z: 10.0,
-            margin: 0.12,
+            margin: 0.2,
             height_min: 0.5,
-            height_max: 1.7,
+            height_max: 1.5,
             min_width_ratio: 0.02,
             spawns_per_sec: 10.0,
             life_min: 0.4,
             life_max: 3.0,
+            fade: 0.15,
         }
     }
 }
@@ -54,7 +63,9 @@ struct WallRect {
     z1: f32,
     y0: f32,
     y1: f32,
+    born: f64,
     expires: f64,
+    fade: f64,
 }
 
 impl WallRect {
@@ -66,6 +77,12 @@ impl WallRect {
             vec3(x, self.y1, self.z1),
             vec3(x, self.y0, self.z1),
         ]
+    }
+
+    /// Brightness in [0, 1]: smooth ramp up after birth, down before expiry.
+    fn brightness(&self, now: f64) -> f32 {
+        let edge = ((now - self.born).min(self.expires - now) / self.fade).clamp(0.0, 1.0) as f32;
+        edge * edge * (3.0 - 2.0 * edge)
     }
 }
 
@@ -107,18 +124,20 @@ impl Walls {
     fn spawn(&self, side: f32, born: f64, rate: f32) -> WallRect {
         let c = &self.cfg;
         let height = gen_range(c.height_min, c.height_max).min(2.0 - 2.0 * c.margin);
-        let y0 = gen_range(-1.0 + c.margin, 1.0 - c.margin - height);
+        let y0 = -height * 0.5;
         // Bias toward narrow rectangles; never wider than tall.
         let width = height * (c.min_width_ratio + (1.0 - c.min_width_ratio) * gen_range(0.0f32, 1.0).powf(1.2));
         let z0 = gen_range(c.near_z, c.far_z);
-        let life = gen_range(c.life_min, c.life_max) / rate;
+        let life = (gen_range(c.life_min, c.life_max) / rate) as f64;
         WallRect {
             side,
             z0,
             z1: z0 + width,
             y0,
             y1: y0 + height,
-            expires: born + life as f64,
+            born,
+            expires: born + life,
+            fade: (c.fade as f64).min(life * 0.3),
         }
     }
 
@@ -138,8 +157,16 @@ impl Walls {
     }
 
     pub fn draw(&self, proj: &Projector) {
-        for r in &self.rects {
-            corridor::draw_world_quad(proj, r.corners(), SURFACE);
+        let mut lit: Vec<(f32, &WallRect)> = self
+            .rects
+            .iter()
+            .map(|r| (r.brightness(self.time), r))
+            .filter(|(b, _)| *b > 0.0)
+            .collect();
+        lit.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (b, r) in lit {
+            let color = Color::new(SURFACE.r * b, SURFACE.g * b, SURFACE.b * b, 1.0);
+            corridor::draw_world_quad(proj, r.corners(), color);
         }
     }
 }
