@@ -62,6 +62,14 @@ impl Tempo {
 mod tests {
     use super::Tempo;
 
+    #[track_caller]
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-5,
+            "expected {expected}, got {actual}"
+        );
+    }
+
     fn tempo() -> Tempo {
         Tempo {
             rate: 1.0,
@@ -80,7 +88,7 @@ mod tests {
             ..tempo()
         };
         t.update(100.0);
-        assert_eq!(t.rate, 1.0);
+        assert_close(t.rate, 1.0);
     }
 
     #[test]
@@ -100,16 +108,16 @@ mod tests {
         for _ in 0..100_000 {
             t.update(1.0 / 60.0);
         }
-        assert_eq!(t.rate, 4.0);
+        assert_close(t.rate, 4.0);
     }
 
     #[test]
     fn manual_changes_respect_bounds() {
         let mut t = tempo();
         t.scale(100.0);
-        assert_eq!(t.rate, 4.0);
+        assert_close(t.rate, 4.0);
         t.scale_max(0.5);
-        assert_eq!(t.rate, 2.0);
+        assert_close(t.rate, 2.0);
     }
 
     #[test]
@@ -118,8 +126,8 @@ mod tests {
             rate: 4.0,
             ..tempo()
         };
-        assert_eq!(t.multiplier(1.0), 4.0);
-        assert_eq!(t.multiplier(0.5), 2.0);
-        assert_eq!(t.multiplier(0.0), 1.0);
+        assert_close(t.multiplier(1.0), 4.0);
+        assert_close(t.multiplier(0.5), 2.0);
+        assert_close(t.multiplier(0.0), 1.0);
     }
 }

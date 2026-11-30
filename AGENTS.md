@@ -16,7 +16,9 @@ or moves needs the user's sign-off before it lands on `main`.
     and never wider than tall.
   - Spread evenly along the wall's real depth, from beyond the near edge
     (overflowing the view is fine) out to the vanishing point.
-  - Quick fade in and out, not an instant pop.
+  - Quick fade in and out, not an instant pop. At high rates the fade is
+    capped to 30% of the (short) lifetime and becomes nearly a pop; that is
+    intended and confirmed, so don't add a minimum fade.
   - Overlaps merge into one white shape, at most 3 rectangles per merged shape
     unless crowding mode raises the limit.
 - Speed-up is off by default, toggleable, bounded by a max, and slow at first

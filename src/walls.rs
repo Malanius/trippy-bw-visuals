@@ -302,7 +302,7 @@ fn cluster_size_with(spans: &[(f32, f32)], new: (f32, f32)) -> usize {
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let mut total = 1;
-    // Current run: (end, count).
+    // Current run: (start, end, count).
     let mut run: Option<(f32, f32, usize)> = None;
     let mut flush = |r: (f32, f32, usize)| {
         if r.0 <= new.1 && new.0 <= r.1 {
