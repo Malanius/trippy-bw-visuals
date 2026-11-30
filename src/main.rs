@@ -2,6 +2,7 @@ mod cli;
 mod corridor;
 mod hud;
 mod projection;
+mod record;
 mod spiral;
 mod tempo;
 mod walls;
@@ -11,6 +12,7 @@ use macroquad::prelude::*;
 use clap::Parser;
 
 use projection::Projector;
+use record::Recording;
 use spiral::Spiral;
 use tempo::Tempo;
 use walls::Walls;
@@ -73,6 +75,24 @@ async fn main() {
     let mut spiral_linked = !args.spiral_unlinked;
     let mut fullscreen = false;
 
+    let record_opts = args.record_options();
+    let mut recording: Option<Recording> = None;
+    // Encoders still finishing in the background; joined before exit.
+    let mut finishing = Vec::new();
+    // Real time accumulated toward the next fixed recording step.
+    let mut record_acc = 0.0f32;
+    let start_recording =
+        |recording: &mut Option<Recording>| match Recording::start(&record_opts, CANVAS_SIZE) {
+            Ok(r) => {
+                println!("recording to {}", r.path.display());
+                *recording = Some(r);
+            }
+            Err(e) => eprintln!("can't start recording: {e}"),
+        };
+    if args.record {
+        start_recording(&mut recording);
+    }
+
     loop {
         if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Q) {
             break;
@@ -110,12 +130,36 @@ async fn main() {
         if is_key_pressed(KeyCode::H) {
             show_hud = !show_hud;
         }
+        if is_key_pressed(KeyCode::R) {
+            match recording.take() {
+                Some(r) => finishing.push(r.finish()),
+                None => {
+                    record_acc = 0.0;
+                    start_recording(&mut recording);
+                }
+            }
+        }
         if is_key_pressed(KeyCode::F) {
             fullscreen = !fullscreen;
             set_fullscreen(fullscreen);
         }
 
-        let dt = if paused { 0.0 } else { get_frame_time() };
+        // While recording, time advances in fixed steps of 1/fps and every step
+        // is captured. Steps are paced to real time when rendering keeps up; if
+        // it can't, the window slows down instead of the video skipping.
+        let (dt, capture) = match &recording {
+            _ if paused => (0.0, false),
+            Some(rec) => {
+                record_acc += get_frame_time();
+                if record_acc >= rec.step() {
+                    record_acc = (record_acc - rec.step()).min(rec.step());
+                    (rec.step(), true)
+                } else {
+                    (0.0, false)
+                }
+            }
+            None => (get_frame_time(), false),
+        };
         tempo.update(dt);
         let spiral_mult = if spiral_linked {
             tempo.multiplier(args.spiral_follow)
@@ -159,6 +203,22 @@ async fn main() {
             });
         }
 
+        // Read back only after the window draw: macroquad batches draw calls,
+        // and the canvas isn't rendered until the camera switches away from it.
+        if capture && let Some(rec) = recording.as_mut() {
+            rec.push(canvas.texture.get_texture_data().bytes);
+            if args.record_seconds.is_some_and(|s| rec.seconds() >= s) {
+                finishing.push(recording.take().unwrap().finish());
+                if args.record {
+                    break;
+                }
+            }
+        }
+
+        if let Some(rec) = &recording {
+            hud::draw_recording(rec.seconds(), rec.frames);
+        }
+
         if let Some(path) = &args.screenshot {
             canvas.texture.get_texture_data().export_png(path);
             get_screen_data().export_png(&format!("{path}.window.png"));
@@ -166,5 +226,15 @@ async fn main() {
         }
 
         next_frame().await;
+    }
+
+    if let Some(r) = recording.take() {
+        finishing.push(r.finish());
+    }
+    if !finishing.is_empty() {
+        println!("finishing recording…");
+    }
+    for h in finishing {
+        let _ = h.join();
     }
 }

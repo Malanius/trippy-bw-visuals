@@ -22,11 +22,34 @@ const KEYS: &[&str] = &[
     "0        reset rate, stop accel",
     "]/[      spiral base speed +/-",
     "S        link spiral to rate",
+    "R        start/stop recording",
     "Space    pause",
     "F        fullscreen",
     "H        hide this",
     "Q/Esc    quit",
 ];
+
+/// Recording indicator, top-right. Shown even when the HUD is hidden.
+pub fn draw_recording(seconds: f32, frames: u64) {
+    let text = format!(
+        "REC {:02}:{:05.2}  {} frames",
+        (seconds / 60.0) as u32,
+        seconds % 60.0,
+        frames
+    );
+    let size = 22.0;
+    let w = measure_text(&text, None, size as u16, 1.0).width;
+    let x = screen_width() - w - 40.0;
+    draw_rectangle(
+        x - 30.0,
+        8.0,
+        w + 60.0,
+        32.0,
+        Color::new(0.0, 0.0, 0.0, 0.8),
+    );
+    draw_circle(x - 12.0, 24.0, 7.0, RED);
+    draw_text(&text, x, 31.0, size, RED);
+}
 
 pub fn draw(info: &HudInfo) {
     let t = info.tempo;

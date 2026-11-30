@@ -2,6 +2,9 @@
 
 use clap::Parser;
 
+use std::path::PathBuf;
+
+use crate::record::{Format, RecordOptions};
 use crate::walls::WallConfig;
 
 #[derive(Parser, Debug)]
@@ -75,6 +78,31 @@ pub struct Args {
     #[arg(long)]
     pub no_hud: bool,
 
+    /// Recording format (toggle recording with R).
+    #[arg(long, value_enum, default_value_t = Format::Mp4)]
+    pub record_format: Format,
+
+    /// Recording frame rate [default: 60 for mp4/png, 25 for gif].
+    #[arg(long)]
+    pub record_fps: Option<u32>,
+
+    /// Output size in pixels (square) [default: 1080, 540 for gif].
+    #[arg(long)]
+    pub record_size: Option<u32>,
+
+    /// Directory for recordings.
+    #[arg(long, default_value = "recordings")]
+    pub record_dir: PathBuf,
+
+    /// Start recording immediately.
+    #[arg(long)]
+    pub record: bool,
+
+    /// Stop recording after this many seconds of footage. Combined with
+    /// --record, the app quits once the clip is saved.
+    #[arg(long)]
+    pub record_seconds: Option<f32>,
+
     /// Render one frame, save the canvas to PATH and the window to
     /// PATH.window.png, then exit.
     #[arg(long, value_name = "PATH")]
@@ -82,6 +110,15 @@ pub struct Args {
 }
 
 impl Args {
+    pub fn record_options(&self) -> RecordOptions {
+        RecordOptions {
+            format: self.record_format,
+            fps: self.record_fps,
+            size: self.record_size,
+            dir: self.record_dir.clone(),
+        }
+    }
+
     pub fn wall_config(&self) -> WallConfig {
         let mut c = WallConfig::default();
         if let Some(v) = self.spawns {
