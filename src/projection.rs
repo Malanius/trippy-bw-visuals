@@ -21,7 +21,9 @@ pub struct Projector {
 
 impl Projector {
     pub fn new(canvas_size: f32) -> Self {
-        Self { half: canvas_size * 0.5 }
+        Self {
+            half: canvas_size * 0.5,
+        }
     }
 
     pub fn half_size(&self) -> f32 {
@@ -30,6 +32,9 @@ impl Projector {
 
     pub fn project(&self, p: Vec3) -> Vec2 {
         let inv_z = 1.0 / p.z;
-        vec2(self.half * (1.0 + p.x * inv_z), self.half * (1.0 - p.y * inv_z))
+        vec2(
+            self.half * (1.0 + p.x * inv_z),
+            self.half * (1.0 - p.y * inv_z),
+        )
     }
 }

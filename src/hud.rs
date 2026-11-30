@@ -1,0 +1,77 @@
+//! On-screen readout and key help. Drawn on the window, not the canvas, so it
+//! never ends up in screenshots of the canvas or recordings.
+
+use macroquad::prelude::*;
+
+use crate::tempo::Tempo;
+
+pub struct HudInfo<'a> {
+    pub tempo: &'a Tempo,
+    pub spiral_speed: f32,
+    pub rects: usize,
+    pub paused: bool,
+    pub seed: u64,
+}
+
+const KEYS: &[&str] = &[
+    "A        toggle acceleration",
+    "Up/Down  rate x/÷ 1.1",
+    "./,      max rate x/÷ 1.1",
+    "0        reset rate, stop accel",
+    "]/[      spiral speed +/-",
+    "Space    pause",
+    "F        fullscreen",
+    "H        hide this",
+    "Q/Esc    quit",
+];
+
+pub fn draw(info: &HudInfo) {
+    let t = info.tempo;
+    let mut lines = vec![
+        format!(
+            "rate {:.2} / max {:.2}{}",
+            t.rate,
+            t.max_rate,
+            if info.paused { "   PAUSED" } else { "" }
+        ),
+        format!(
+            "accel {}  (strength {:.3}, curve {:.2})",
+            if t.accelerating { "ON" } else { "off" },
+            t.strength,
+            t.curve
+        ),
+        format!("spiral {:+.3} rad/s", info.spiral_speed),
+        format!(
+            "rects {}  fps {}  seed {}",
+            info.rects,
+            get_fps(),
+            info.seed
+        ),
+        String::new(),
+    ];
+    lines.extend(KEYS.iter().map(|s| s.to_string()));
+
+    let size = 20.0;
+    let line_h = size * 1.1;
+    let pad = 10.0;
+    let width = lines
+        .iter()
+        .map(|l| measure_text(l, None, size as u16, 1.0).width)
+        .fold(0.0, f32::max);
+    draw_rectangle(
+        pad,
+        pad,
+        width + 2.0 * pad,
+        line_h * lines.len() as f32 + pad,
+        Color::new(0.0, 0.0, 0.0, 0.8),
+    );
+    for (i, l) in lines.iter().enumerate() {
+        draw_text(
+            l,
+            2.0 * pad,
+            pad + line_h * (i as f32 + 1.0),
+            size,
+            Color::new(1.0, 0.3, 0.3, 1.0),
+        );
+    }
+}

@@ -78,7 +78,7 @@ pub struct Spiral {
 }
 
 impl Spiral {
-    pub fn new() -> Self {
+    pub fn new(speed: f32, twist: f32) -> Self {
         let material = load_material(
             ShaderSource::Glsl {
                 vertex: VERTEX,
@@ -100,9 +100,9 @@ impl Spiral {
         Self {
             material,
             angle: 0.0,
-            speed: 0.15,
+            speed,
             arms: 4.0,
-            twist: 1.5,
+            twist,
         }
     }
 

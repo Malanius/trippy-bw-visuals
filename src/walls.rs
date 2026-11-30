@@ -97,7 +97,10 @@ pub struct Walls {
     pub cfg: WallConfig,
     rects: Vec<WallRect>,
     time: f64,
-    /// Next scheduled spawn time per wall (left, right).
+    /// Rate-scaled clock driving spawns: advances by `dt * rate`, so a rate
+    /// change takes effect immediately instead of after an already-scheduled gap.
+    spawn_clock: f64,
+    /// Next spawn per wall (left, right), on `spawn_clock`.
     next_spawn: [f64; 2],
 }
 
@@ -107,25 +110,31 @@ impl Walls {
             cfg,
             rects: Vec::new(),
             time: 0.0,
+            spawn_clock: 0.0,
             next_spawn: [0.0; 2],
         };
-        walls.next_spawn = [walls.gap(1.0), walls.gap(1.0)];
+        walls.next_spawn = [walls.gap(), walls.gap()];
         walls
     }
 
     /// Runs the simulation for `secs` so the walls start populated instead of empty.
-    pub fn prewarm(&mut self, secs: f32) {
+    pub fn prewarm(&mut self, secs: f32, rate: f32) {
         let step = 1.0 / 60.0;
         for _ in 0..(secs / step) as usize {
-            self.update(step, 1.0);
+            self.update(step, rate);
         }
+    }
+
+    pub fn count(&self) -> usize {
+        self.rects.len()
     }
 
     /// Waiting time until the next spawn: exponential, so spawns form a Poisson
     /// process and intervals look truly random.
-    fn gap(&self, rate: f32) -> f64 {
+    /// Measured on `spawn_clock`, i.e. at rate 1.0.
+    fn gap(&self) -> f64 {
         let u: f32 = gen_range(0.0, 1.0);
-        (-(1.0 - u).ln() / (self.cfg.spawns_per_sec * rate)) as f64
+        (-(1.0 - u).ln() / self.cfg.spawns_per_sec) as f64
     }
 
     fn spawn(&self, side: f32, born: f64, rate: f32) -> WallRect {
@@ -133,7 +142,8 @@ impl Walls {
         let height = gen_range(c.height_min, c.height_max).min(2.0 - 2.0 * c.margin);
         let y0 = -height * 0.5;
         // Bias toward narrow rectangles; never wider than tall.
-        let width = height * (c.min_width_ratio + (1.0 - c.min_width_ratio) * gen_range(0.0f32, 1.0).powf(1.2));
+        let width = height
+            * (c.min_width_ratio + (1.0 - c.min_width_ratio) * gen_range(0.0f32, 1.0).powf(1.2));
         let z0 = gen_range(c.near_z, c.far_z);
         let life = (gen_range(c.life_min, c.life_max) / rate) as f64;
         WallRect {
@@ -165,13 +175,15 @@ impl Walls {
     /// Advances time by `dt`. `rate` scales spawn frequency up and lifetimes down.
     pub fn update(&mut self, dt: f32, rate: f32) {
         // Clamp so a stalled frame doesn't trigger a burst of spawns.
-        self.time += dt.min(0.1) as f64;
+        let dt = dt.min(0.1) as f64;
+        self.time += dt;
+        self.spawn_clock += dt * rate as f64;
         for (i, side) in [-1.0, 1.0].into_iter().enumerate() {
-            while self.next_spawn[i] <= self.time {
-                if let Some(rect) = self.spawn_fitting(side, self.next_spawn[i], rate) {
+            while self.next_spawn[i] <= self.spawn_clock {
+                if let Some(rect) = self.spawn_fitting(side, self.time, rate) {
                     self.rects.push(rect);
                 }
-                self.next_spawn[i] += self.gap(rate);
+                self.next_spawn[i] += self.gap();
             }
         }
         let now = self.time;
