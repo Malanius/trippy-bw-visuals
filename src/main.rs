@@ -8,7 +8,6 @@ mod spiral;
 mod tempo;
 mod walls;
 
-use clap::Parser;
 use macroquad::prelude::*;
 
 use app::App;
@@ -24,9 +23,14 @@ fn window_conf() -> Conf {
     }
 }
 
-#[macroquad::main(window_conf)]
-async fn main() {
-    let mut app = App::new(cli::Args::parse());
+fn main() {
+    // Parse before opening the window, so bad arguments fail without one.
+    let args = cli::Args::parse_checked();
+    macroquad::Window::from_config(window_conf(), run(args));
+}
+
+async fn run(args: cli::Args) {
+    let mut app = App::new(args);
     while app.handle_input() {
         let frame = app.advance();
         if !app.draw(&frame) {

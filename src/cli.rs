@@ -2,9 +2,11 @@
 
 use std::path::PathBuf;
 
-use clap::{Args as ClapArgs, Parser};
+use clap::error::ErrorKind;
+use clap::{Args as ClapArgs, CommandFactory, Parser};
 
 use crate::record::{Format, RecordOptions};
+use crate::tempo::MIN_RATE;
 use crate::walls::{Crowding, WallConfig};
 
 #[derive(Parser, Debug)]
@@ -43,11 +45,11 @@ pub struct Args {
 #[command(next_help_heading = "Tempo")]
 pub struct TempoArgs {
     /// Starting wall rate (1.0 = baseline).
-    #[arg(long, default_value_t = 1.0)]
+    #[arg(long, default_value_t = 1.0, value_parser = rate_value)]
     pub rate: f32,
 
     /// Upper bound for the rate, manual or accelerated.
-    #[arg(long, default_value_t = 6.0)]
+    #[arg(long, default_value_t = 6.0, value_parser = rate_value)]
     pub max_rate: f32,
 
     /// Start with acceleration already on (toggle with A).
@@ -55,11 +57,11 @@ pub struct TempoArgs {
     pub accel: bool,
 
     /// Acceleration strength (higher = reaches max sooner).
-    #[arg(long, default_value_t = 0.02)]
+    #[arg(long, default_value_t = 0.02, value_parser = non_negative)]
     pub accel_strength: f32,
 
     /// Acceleration shape: 0 = linear, 1 = exponential, between = slow then faster.
-    #[arg(long, default_value_t = 0.5)]
+    #[arg(long, default_value_t = 0.5, value_parser = non_negative)]
     pub accel_curve: f32,
 }
 
@@ -69,6 +71,7 @@ pub struct SpiralArgs {
     /// Rotation, radians per second (negative = clockwise).
     #[arg(
         long = "spiral-speed",
+        value_parser = finite,
         default_value_t = 0.15,
         allow_negative_numbers = true
     )]
@@ -77,6 +80,7 @@ pub struct SpiralArgs {
     /// Curl, radians per world unit of radius.
     #[arg(
         long = "spiral-twist",
+        value_parser = finite,
         default_value_t = 1.5,
         allow_negative_numbers = true
     )]
@@ -84,7 +88,7 @@ pub struct SpiralArgs {
 
     /// How strongly rotation follows the wall rate (0 = independent,
     /// 1 = proportional).
-    #[arg(long = "spiral-follow", default_value_t = 1.0)]
+    #[arg(long = "spiral-follow", default_value_t = 1.0, value_parser = non_negative)]
     pub follow: f32,
 
     /// Start with the spiral unlinked from the wall rate (toggle with S).
@@ -96,23 +100,23 @@ pub struct SpiralArgs {
 #[command(next_help_heading = "Wall rectangles")]
 pub struct WallArgs {
     /// Average spawns per second per wall, at rate 1.0.
-    #[arg(long)]
+    #[arg(long, value_parser = positive)]
     pub spawns: Option<f32>,
 
     /// Shortest lifetime in seconds, at rate 1.0.
-    #[arg(long)]
+    #[arg(long, value_parser = positive)]
     pub life_min: Option<f32>,
 
     /// Longest lifetime in seconds, at rate 1.0.
-    #[arg(long)]
+    #[arg(long, value_parser = positive)]
     pub life_max: Option<f32>,
 
     /// Fade in/out duration in seconds.
-    #[arg(long)]
+    #[arg(long, value_parser = non_negative)]
     pub fade: Option<f32>,
 
     /// Most rectangles allowed in one merged shape.
-    #[arg(long)]
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
     pub max_cluster: Option<u16>,
 
     /// Start with crowding on (toggle with C): as the rate rises, merged shapes
@@ -122,12 +126,12 @@ pub struct WallArgs {
 
     /// Crowding: how strongly the cluster cap follows the rate
     /// (cap = `max_cluster` * (rate/start)^this).
-    #[arg(long, default_value_t = 1.0)]
+    #[arg(long, default_value_t = 1.0, value_parser = non_negative)]
     pub crowd_cap_follow: f32,
 
     /// Crowding: how strongly the number of rectangles follows the rate
     /// (count ~ (rate/start)^this; 0 = constant).
-    #[arg(long, default_value_t = 0.5)]
+    #[arg(long, default_value_t = 0.5, value_parser = non_negative)]
     pub crowd_density_follow: f32,
 }
 
@@ -139,11 +143,11 @@ pub struct RecordArgs {
     pub record_format: Format,
 
     /// Frame rate [default: 60 for mp4/png, 25 for gif].
-    #[arg(long)]
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
     pub record_fps: Option<u16>,
 
-    /// Output size in pixels (square) [default: 1080, 540 for gif].
-    #[arg(long)]
+    /// Output size in pixels (square, even) [default: 1080, 540 for gif].
+    #[arg(long, value_parser = even_size)]
     pub record_size: Option<u16>,
 
     /// Directory for recordings.
@@ -156,8 +160,95 @@ pub struct RecordArgs {
 
     /// Stop recording after this many seconds of footage. Combined with
     /// --record, the app quits once the clip is saved.
-    #[arg(long)]
+    #[arg(long, value_parser = positive_seconds)]
     pub record_seconds: Option<f64>,
+}
+
+impl Args {
+    /// Parses the command line and checks constraints that span several
+    /// options, exiting with a usage error like clap does for single values.
+    pub fn parse_checked() -> Self {
+        let args = Self::parse();
+        if let Err(msg) = args.check() {
+            Self::command()
+                .error(ErrorKind::ArgumentConflict, msg)
+                .exit();
+        }
+        args
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let t = &self.tempo;
+        if t.rate > t.max_rate {
+            return Err(format!(
+                "--rate ({}) must not exceed --max-rate ({})",
+                t.rate, t.max_rate
+            ));
+        }
+        let walls = self.walls.config();
+        if walls.life_min > walls.life_max {
+            return Err(format!(
+                "--life-min ({}) must not exceed --life-max ({})",
+                walls.life_min, walls.life_max
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn finite(s: &str) -> Result<f32, String> {
+    let v: f32 = s.parse().map_err(|e| format!("{e}"))?;
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err("must be a finite number".into())
+    }
+}
+
+fn non_negative(s: &str) -> Result<f32, String> {
+    let v = finite(s)?;
+    if v >= 0.0 {
+        Ok(v)
+    } else {
+        Err("must be zero or more".into())
+    }
+}
+
+fn positive(s: &str) -> Result<f32, String> {
+    let v = finite(s)?;
+    if v > 0.0 {
+        Ok(v)
+    } else {
+        Err("must be greater than zero".into())
+    }
+}
+
+fn rate_value(s: &str) -> Result<f32, String> {
+    let v = finite(s)?;
+    if v >= MIN_RATE {
+        Ok(v)
+    } else {
+        Err(format!("must be at least {MIN_RATE}"))
+    }
+}
+
+fn positive_seconds(s: &str) -> Result<f64, String> {
+    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
+    if v.is_finite() && v > 0.0 {
+        Ok(v)
+    } else {
+        Err("must be a number of seconds greater than zero".into())
+    }
+}
+
+/// H.264 with yuv420p needs even dimensions.
+fn even_size(s: &str) -> Result<u16, String> {
+    let v: u16 = s.parse().map_err(|e| format!("{e}"))?;
+    if v >= 2 && v.is_multiple_of(2) {
+        Ok(v)
+    } else {
+        Err("must be an even number of pixels, at least 2".into())
+    }
 }
 
 impl WallArgs {
