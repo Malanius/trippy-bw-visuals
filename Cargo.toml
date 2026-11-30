@@ -2,6 +2,8 @@
 name = "trippy-bw-visuals"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/Malanius/trippy-bw-visuals"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

@@ -111,3 +111,7 @@ just check      # fmt check, build, clippy (pedantic, warnings as errors), tests
 
 See [`AGENTS.md`](AGENTS.md) for how the code is organised and the rules it
 follows.
+
+## License
+
+[MIT](LICENSE)
