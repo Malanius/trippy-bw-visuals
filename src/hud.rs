@@ -8,6 +8,8 @@ use crate::tempo::Tempo;
 pub struct HudInfo<'a> {
     pub tempo: &'a Tempo,
     pub spiral_speed: f32,
+    pub spiral_mult: f32,
+    pub spiral_linked: bool,
     pub rects: usize,
     pub paused: bool,
     pub seed: u64,
@@ -18,7 +20,8 @@ const KEYS: &[&str] = &[
     "Up/Down  rate x/÷ 1.1",
     "./,      max rate x/÷ 1.1",
     "0        reset rate, stop accel",
-    "]/[      spiral speed +/-",
+    "]/[      spiral base speed +/-",
+    "S        link spiral to rate",
     "Space    pause",
     "F        fullscreen",
     "H        hide this",
@@ -40,7 +43,17 @@ pub fn draw(info: &HudInfo) {
             t.strength,
             t.curve
         ),
-        format!("spiral {:+.3} rad/s", info.spiral_speed),
+        format!(
+            "spiral {:+.3} rad/s  (base {:+.3} x{:.2}, {})",
+            info.spiral_speed * info.spiral_mult,
+            info.spiral_speed,
+            info.spiral_mult,
+            if info.spiral_linked {
+                "linked"
+            } else {
+                "unlinked"
+            }
+        ),
         format!(
             "rects {}  fps {}  seed {}",
             info.rects,

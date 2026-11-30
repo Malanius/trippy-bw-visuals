@@ -70,6 +70,7 @@ async fn main() {
 
     let mut show_hud = !args.no_hud;
     let mut paused = false;
+    let mut spiral_linked = !args.spiral_unlinked;
     let mut fullscreen = false;
 
     loop {
@@ -100,6 +101,9 @@ async fn main() {
         if is_key_pressed(KeyCode::LeftBracket) {
             spiral.speed -= 0.025;
         }
+        if is_key_pressed(KeyCode::S) {
+            spiral_linked = !spiral_linked;
+        }
         if is_key_pressed(KeyCode::Space) {
             paused = !paused;
         }
@@ -113,7 +117,12 @@ async fn main() {
 
         let dt = if paused { 0.0 } else { get_frame_time() };
         tempo.update(dt);
-        spiral.update(dt);
+        let spiral_mult = if spiral_linked {
+            tempo.multiplier(args.spiral_follow)
+        } else {
+            1.0
+        };
+        spiral.update(dt, spiral_mult);
         walls.update(dt, tempo.rate);
 
         set_camera(&canvas_cam);
@@ -142,6 +151,8 @@ async fn main() {
             hud::draw(&hud::HudInfo {
                 tempo: &tempo,
                 spiral_speed: spiral.speed,
+                spiral_mult,
+                spiral_linked,
                 rects: walls.count(),
                 paused,
                 seed,

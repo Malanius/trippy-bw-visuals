@@ -45,6 +45,13 @@ impl Tempo {
         self.rate = self.rate.min(self.max_rate);
     }
 
+    /// How far the rate has moved from its starting value, raised to `follow`.
+    /// Lets other motion (the spiral) speed up together with the walls:
+    /// `follow = 1` keeps them proportional, 0.5 follows more gently.
+    pub fn multiplier(&self, follow: f32) -> f32 {
+        (self.rate / self.base_rate).powf(follow)
+    }
+
     pub fn reset(&mut self) {
         self.rate = self.base_rate.min(self.max_rate);
         self.accelerating = false;
@@ -103,5 +110,16 @@ mod tests {
         assert_eq!(t.rate, 4.0);
         t.scale_max(0.5);
         assert_eq!(t.rate, 2.0);
+    }
+
+    #[test]
+    fn multiplier_tracks_rate_relative_to_base() {
+        let t = Tempo {
+            rate: 4.0,
+            ..tempo()
+        };
+        assert_eq!(t.multiplier(1.0), 4.0);
+        assert_eq!(t.multiplier(0.5), 2.0);
+        assert_eq!(t.multiplier(0.0), 1.0);
     }
 }

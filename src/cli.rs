@@ -38,6 +38,15 @@ pub struct Args {
     #[arg(long, default_value_t = 1.5, allow_negative_numbers = true)]
     pub spiral_twist: f32,
 
+    /// How strongly spiral rotation follows the wall rate (0 = independent,
+    /// 1 = proportional). Toggle the link at runtime with S.
+    #[arg(long, default_value_t = 1.0)]
+    pub spiral_follow: f32,
+
+    /// Start with the spiral unlinked from the wall rate.
+    #[arg(long)]
+    pub spiral_unlinked: bool,
+
     /// Average rectangle spawns per second per wall, at rate 1.0.
     #[arg(long)]
     pub spawns: Option<f32>,

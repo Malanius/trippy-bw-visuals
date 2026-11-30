@@ -106,8 +106,9 @@ impl Spiral {
         }
     }
 
-    pub fn update(&mut self, dt: f32) {
-        self.angle = (self.angle + self.speed * dt).rem_euclid(std::f32::consts::TAU);
+    /// `multiplier` scales `speed` for this step (e.g. to follow the wall rate).
+    pub fn update(&mut self, dt: f32, multiplier: f32) {
+        self.angle = (self.angle + self.speed * multiplier * dt).rem_euclid(std::f32::consts::TAU);
     }
 
     /// Draws the floor quad with the spiral pattern.
