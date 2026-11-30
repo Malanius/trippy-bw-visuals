@@ -1,3 +1,86 @@
-fn main() {
-    println!("Hello, world!");
+mod corridor;
+mod projection;
+
+use macroquad::prelude::*;
+
+use projection::Projector;
+
+/// Internal square canvas resolution. Everything renders here first, then gets
+/// scaled into the window, so the look (and later, exports) is resolution-stable.
+const CANVAS_SIZE: u32 = 1080;
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "trippy-bw-visuals".to_owned(),
+        window_width: 900,
+        window_height: 900,
+        high_dpi: true,
+        sample_count: 4,
+        ..Default::default()
+    }
+}
+
+/// Debug helper: `--screenshot <path>` renders one frame to a PNG and exits.
+fn screenshot_arg() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if a == "--screenshot" {
+            return args.next();
+        }
+    }
+    None
+}
+
+/// Largest centred square that fits the window.
+fn letterbox() -> Rect {
+    let side = screen_width().min(screen_height());
+    Rect::new(
+        (screen_width() - side) * 0.5,
+        (screen_height() - side) * 0.5,
+        side,
+        side,
+    )
+}
+
+#[macroquad::main(window_conf)]
+async fn main() {
+    let canvas = render_target_msaa(CANVAS_SIZE, CANVAS_SIZE);
+    canvas.texture.set_filter(FilterMode::Linear);
+
+    let size = CANVAS_SIZE as f32;
+    let mut canvas_cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, size, size));
+    canvas_cam.render_target = Some(canvas.clone());
+    let proj = Projector::new(size);
+
+    let screenshot = screenshot_arg();
+
+    loop {
+        set_camera(&canvas_cam);
+        corridor::draw(&proj);
+
+        set_default_camera();
+        clear_background(BLACK);
+        let dst = letterbox();
+        draw_texture_ex(
+            &canvas.texture,
+            dst.x,
+            dst.y,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(dst.size()),
+                ..Default::default()
+            },
+        );
+
+        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Q) {
+            break;
+        }
+
+        if let Some(path) = &screenshot {
+            canvas.texture.get_texture_data().export_png(path);
+            break;
+        }
+
+        next_frame().await;
+    }
 }
