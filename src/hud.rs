@@ -3,6 +3,7 @@
 
 use macroquad::prelude::*;
 
+use crate::spiral::Flow;
 use crate::tempo::Tempo;
 
 pub struct HudInfo<'a> {
@@ -10,6 +11,7 @@ pub struct HudInfo<'a> {
     pub spiral_speed: f32,
     pub spiral_mult: f32,
     pub spiral_linked: bool,
+    pub flow: &'a Flow,
     pub rects: usize,
     pub crowding: bool,
     pub cluster_cap: usize,
@@ -25,7 +27,8 @@ const KEYS: &[&str] = &[
     "0        reset rate, stop accel",
     "]/[      spiral base speed +/-",
     "S        link spiral to rate",
-    "C        crowding (experiment)",
+    "W        spiral flow (experiment)",
+    "C        crowding",
     "R        start/stop recording",
     "Space    pause",
     "F        fullscreen",
@@ -80,6 +83,12 @@ pub fn draw(info: &HudInfo) {
             } else {
                 "unlinked"
             }
+        ),
+        format!(
+            "flow {}  {:+.2} u/s  depth {:.2}",
+            if info.flow.enabled { "ON" } else { "off" },
+            info.flow.speed,
+            info.flow.level()
         ),
         format!(
             "crowding {}  cap {}  density x{:.2}",

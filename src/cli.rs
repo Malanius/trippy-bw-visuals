@@ -78,6 +78,22 @@ pub struct Args {
     #[arg(long)]
     pub no_hud: bool,
 
+    /// Start with spiral flow on (toggle with W): bulges travel along the arms.
+    #[arg(long)]
+    pub flow: bool,
+
+    /// Flow speed in world units per second; negative = inward.
+    #[arg(long, default_value_t = -0.3, allow_negative_numbers = true)]
+    pub flow_speed: f32,
+
+    /// How much the arms bulge, 0..0.5.
+    #[arg(long, default_value_t = 0.15)]
+    pub flow_amount: f32,
+
+    /// Distance between bulges along an arm, world units (floor is 2 wide).
+    #[arg(long, default_value_t = 0.6)]
+    pub flow_wavelength: f32,
+
     /// Start with crowding on (toggle with C): as the rate rises, merged shapes
     /// may grow and the walls fill up.
     #[arg(long)]

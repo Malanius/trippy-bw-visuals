@@ -13,7 +13,7 @@ use clap::Parser;
 
 use projection::Projector;
 use record::Recording;
-use spiral::Spiral;
+use spiral::{Flow, Spiral};
 use tempo::Tempo;
 use walls::{Pace, Walls};
 
@@ -66,7 +66,16 @@ async fn main() {
         strength: args.accel_strength,
         curve: args.accel_curve,
     };
-    let mut spiral = Spiral::new(args.spiral_speed, args.spiral_twist);
+    let mut spiral = Spiral::new(
+        args.spiral_speed,
+        args.spiral_twist,
+        Flow::new(
+            args.flow,
+            args.flow_amount.clamp(0.0, 0.5),
+            args.flow_speed,
+            args.flow_wavelength.max(0.01),
+        ),
+    );
     let wall_cfg = args.wall_config();
     let base_cap = wall_cfg.max_cluster;
     let mut walls = Walls::new(wall_cfg);
@@ -126,6 +135,9 @@ async fn main() {
         }
         if is_key_pressed(KeyCode::S) {
             spiral_linked = !spiral_linked;
+        }
+        if is_key_pressed(KeyCode::W) {
+            spiral.flow.enabled = !spiral.flow.enabled;
         }
         if is_key_pressed(KeyCode::C) {
             crowding = !crowding;
@@ -217,6 +229,7 @@ async fn main() {
                 spiral_speed: spiral.speed,
                 spiral_mult,
                 spiral_linked,
+                flow: &spiral.flow,
                 rects: walls.count(),
                 crowding,
                 cluster_cap: pace.max_cluster,
