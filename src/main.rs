@@ -22,7 +22,8 @@ fn window_conf() -> Conf {
     }
 }
 
-/// Debug helper: `--screenshot <path>` renders one frame to a PNG and exits.
+/// Debug helper: `--screenshot <path>` renders one frame and exits, saving the
+/// canvas to `<path>` and what the window shows to `<path>.window.png`.
 fn screenshot_arg() -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -74,6 +75,9 @@ async fn main() {
             WHITE,
             DrawTextureParams {
                 dest_size: Some(dst.size()),
+                // Render-target textures are stored bottom-up; flip so the
+                // canvas shows upright in the window.
+                flip_y: true,
                 ..Default::default()
             },
         );
@@ -84,6 +88,7 @@ async fn main() {
 
         if let Some(path) = &screenshot {
             canvas.texture.get_texture_data().export_png(path);
+            get_screen_data().export_png(&format!("{path}.window.png"));
             break;
         }
 
