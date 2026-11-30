@@ -36,7 +36,8 @@ pub struct WallConfig {
     /// Fade-in and fade-out duration in seconds, capped to a fraction of the
     /// rectangle's lifetime so short-lived ones still reach full white.
     pub fade: f32,
-    /// Most rectangles allowed to merge into one connected white shape.
+    /// Most rectangles allowed to merge into one connected white shape (the
+    /// base value; crowding mode raises it with the rate).
     pub max_cluster: usize,
     /// Placement attempts per spawn before giving up when every spot would
     /// grow a shape past `max_cluster`.
@@ -58,6 +59,29 @@ impl Default for WallConfig {
             fade: 0.15,
             max_cluster: 3,
             placement_attempts: 12,
+        }
+    }
+}
+
+/// Per-step pacing, derived from the tempo each frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// Multiplies spawn frequency.
+    pub spawn_rate: f32,
+    /// Divides lifetimes. Equal to `spawn_rate` keeps the number of rectangles
+    /// on the walls constant; lower lets the walls fill up.
+    pub life_rate: f32,
+    /// Most rectangles allowed in one merged shape.
+    pub max_cluster: usize,
+}
+
+impl Pace {
+    /// Faster flicker, same crowding.
+    pub fn uniform(rate: f32, max_cluster: usize) -> Self {
+        Self {
+            spawn_rate: rate,
+            life_rate: rate,
+            max_cluster,
         }
     }
 }
@@ -118,10 +142,10 @@ impl Walls {
     }
 
     /// Runs the simulation for `secs` so the walls start populated instead of empty.
-    pub fn prewarm(&mut self, secs: f32, rate: f32) {
+    pub fn prewarm(&mut self, secs: f32, pace: Pace) {
         let step = 1.0 / 60.0;
         for _ in 0..(secs / step) as usize {
-            self.update(step, rate);
+            self.update(step, pace);
         }
     }
 
@@ -137,7 +161,7 @@ impl Walls {
         (-(1.0 - u).ln() / self.cfg.spawns_per_sec) as f64
     }
 
-    fn spawn(&self, side: f32, born: f64, rate: f32) -> WallRect {
+    fn spawn(&self, side: f32, born: f64, life_rate: f32) -> WallRect {
         let c = &self.cfg;
         let height = gen_range(c.height_min, c.height_max).min(2.0 - 2.0 * c.margin);
         let y0 = -height * 0.5;
@@ -145,7 +169,7 @@ impl Walls {
         let width = height
             * (c.min_width_ratio + (1.0 - c.min_width_ratio) * gen_range(0.0f32, 1.0).powf(1.2));
         let z0 = gen_range(c.near_z, c.far_z);
-        let life = (gen_range(c.life_min, c.life_max) / rate) as f64;
+        let life = (gen_range(c.life_min, c.life_max) / life_rate) as f64;
         WallRect {
             side,
             z0,
@@ -159,8 +183,8 @@ impl Walls {
     }
 
     /// Tries random placements until one keeps every merged shape within
-    /// `max_cluster` rectangles. Returns `None` (spawn skipped) if none fit.
-    fn spawn_fitting(&self, side: f32, born: f64, rate: f32) -> Option<WallRect> {
+    /// `pace.max_cluster` rectangles. Returns `None` (spawn skipped) if none fit.
+    fn spawn_fitting(&self, side: f32, born: f64, pace: Pace) -> Option<WallRect> {
         let spans: Vec<(f32, f32)> = self
             .rects
             .iter()
@@ -168,19 +192,19 @@ impl Walls {
             .map(|r| (r.z0, r.z1))
             .collect();
         (0..self.cfg.placement_attempts)
-            .map(|_| self.spawn(side, born, rate))
-            .find(|r| cluster_size_with(&spans, (r.z0, r.z1)) <= self.cfg.max_cluster)
+            .map(|_| self.spawn(side, born, pace.life_rate))
+            .find(|r| cluster_size_with(&spans, (r.z0, r.z1)) <= pace.max_cluster)
     }
 
-    /// Advances time by `dt`. `rate` scales spawn frequency up and lifetimes down.
-    pub fn update(&mut self, dt: f32, rate: f32) {
+    /// Advances time by `dt`.
+    pub fn update(&mut self, dt: f32, pace: Pace) {
         // Clamp so a stalled frame doesn't trigger a burst of spawns.
         let dt = dt.min(0.1) as f64;
         self.time += dt;
-        self.spawn_clock += dt * rate as f64;
+        self.spawn_clock += dt * pace.spawn_rate as f64;
         for (i, side) in [-1.0, 1.0].into_iter().enumerate() {
             while self.next_spawn[i] <= self.spawn_clock {
-                if let Some(rect) = self.spawn_fitting(side, self.time, rate) {
+                if let Some(rect) = self.spawn_fitting(side, self.time, pace) {
                     self.rects.push(rect);
                 }
                 self.next_spawn[i] += self.gap();

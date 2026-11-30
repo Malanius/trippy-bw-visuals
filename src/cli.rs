@@ -78,6 +78,21 @@ pub struct Args {
     #[arg(long)]
     pub no_hud: bool,
 
+    /// Start with crowding on (toggle with C): as the rate rises, merged shapes
+    /// may grow and the walls fill up.
+    #[arg(long)]
+    pub crowd: bool,
+
+    /// Crowding: how strongly the cluster cap follows the rate
+    /// (cap = max_cluster * (rate/start)^this).
+    #[arg(long, default_value_t = 1.0)]
+    pub crowd_cap_follow: f32,
+
+    /// Crowding: how strongly the number of rectangles follows the rate
+    /// (count ~ (rate/start)^this; 0 = constant).
+    #[arg(long, default_value_t = 0.5)]
+    pub crowd_density_follow: f32,
+
     /// Recording format (toggle recording with R).
     #[arg(long, value_enum, default_value_t = Format::Mp4)]
     pub record_format: Format,

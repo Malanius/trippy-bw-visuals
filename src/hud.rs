@@ -11,6 +11,9 @@ pub struct HudInfo<'a> {
     pub spiral_mult: f32,
     pub spiral_linked: bool,
     pub rects: usize,
+    pub crowding: bool,
+    pub cluster_cap: usize,
+    pub density: f32,
     pub paused: bool,
     pub seed: u64,
 }
@@ -22,6 +25,7 @@ const KEYS: &[&str] = &[
     "0        reset rate, stop accel",
     "]/[      spiral base speed +/-",
     "S        link spiral to rate",
+    "C        crowding (experiment)",
     "R        start/stop recording",
     "Space    pause",
     "F        fullscreen",
@@ -76,6 +80,12 @@ pub fn draw(info: &HudInfo) {
             } else {
                 "unlinked"
             }
+        ),
+        format!(
+            "crowding {}  cap {}  density x{:.2}",
+            if info.crowding { "ON" } else { "off" },
+            info.cluster_cap,
+            info.density
         ),
         format!(
             "rects {}  fps {}  seed {}",

@@ -15,7 +15,7 @@ use projection::Projector;
 use record::Recording;
 use spiral::Spiral;
 use tempo::Tempo;
-use walls::Walls;
+use walls::{Pace, Walls};
 
 /// Internal square canvas resolution. Everything renders here first, then gets
 /// scaled into the window, so the look (and later, exports) is resolution-stable.
@@ -67,12 +67,15 @@ async fn main() {
         curve: args.accel_curve,
     };
     let mut spiral = Spiral::new(args.spiral_speed, args.spiral_twist);
-    let mut walls = Walls::new(args.wall_config());
-    walls.prewarm(5.0, tempo.rate);
+    let wall_cfg = args.wall_config();
+    let base_cap = wall_cfg.max_cluster;
+    let mut walls = Walls::new(wall_cfg);
+    walls.prewarm(5.0, Pace::uniform(tempo.rate, base_cap));
 
     let mut show_hud = !args.no_hud;
     let mut paused = false;
     let mut spiral_linked = !args.spiral_unlinked;
+    let mut crowding = args.crowd;
     let mut fullscreen = false;
 
     let record_opts = args.record_options();
@@ -124,6 +127,9 @@ async fn main() {
         if is_key_pressed(KeyCode::S) {
             spiral_linked = !spiral_linked;
         }
+        if is_key_pressed(KeyCode::C) {
+            crowding = !crowding;
+        }
         if is_key_pressed(KeyCode::Space) {
             paused = !paused;
         }
@@ -167,7 +173,21 @@ async fn main() {
             1.0
         };
         spiral.update(dt, spiral_mult);
-        walls.update(dt, tempo.rate);
+        // Crowding experiment: lifetimes shrink less than spawn intervals, so
+        // the rect count grows by `density`, and bigger merged shapes are allowed.
+        let (pace, density) = if crowding {
+            let density = tempo.multiplier(args.crowd_density_follow);
+            let cap = (base_cap as f32 * tempo.multiplier(args.crowd_cap_follow)).round();
+            let pace = Pace {
+                spawn_rate: tempo.rate,
+                life_rate: tempo.rate / density,
+                max_cluster: (cap as usize).max(1),
+            };
+            (pace, density)
+        } else {
+            (Pace::uniform(tempo.rate, base_cap), 1.0)
+        };
+        walls.update(dt, pace);
 
         set_camera(&canvas_cam);
         corridor::draw(&proj);
@@ -198,6 +218,9 @@ async fn main() {
                 spiral_mult,
                 spiral_linked,
                 rects: walls.count(),
+                crowding,
+                cluster_cap: pace.max_cluster,
+                density,
                 paused,
                 seed,
             });
