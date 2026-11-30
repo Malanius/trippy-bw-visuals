@@ -30,7 +30,10 @@ fn main() {
 }
 
 async fn run(args: cli::Args) {
-    let mut app = App::new(args);
+    // A failure here is already reported.
+    let Ok(mut app) = App::new(args) else {
+        std::process::exit(1)
+    };
     while app.handle_input() {
         let frame = app.advance();
         if !app.draw(&frame) {
@@ -38,5 +41,8 @@ async fn run(args: cli::Args) {
         }
         next_frame().await;
     }
-    app.shutdown();
+    let code = app.shutdown();
+    if code != 0 {
+        std::process::exit(code);
+    }
 }

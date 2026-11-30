@@ -6,7 +6,7 @@ use crate::cli::Args;
 use crate::corridor;
 use crate::hud;
 use crate::projection::Projector;
-use crate::record::Recorder;
+use crate::record::{Capture, Recorder};
 use crate::spiral::Spiral;
 use crate::tempo::Tempo;
 use crate::walls::{Crowding, Pace, Walls};
@@ -40,6 +40,8 @@ pub struct App {
     /// Quit once a `--record-seconds` clip started by `--record` is saved.
     quit_after_record: bool,
     screenshot: Option<String>,
+    /// Process exit code once the loop ends.
+    exit_code: i32,
 }
 
 /// What `advance` decided for this frame; used after drawing.
@@ -51,7 +53,8 @@ pub struct Frame {
 }
 
 impl App {
-    pub fn new(args: Args) -> Self {
+    /// Fails only if `--record` was given and the recording can't start.
+    pub fn new(args: Args) -> Result<Self, String> {
         let canvas = render_target_msaa(u32::from(CANVAS_SIZE), u32::from(CANVAS_SIZE));
         canvas.texture.set_filter(FilterMode::Linear);
         let size = f32::from(CANVAS_SIZE);
@@ -83,10 +86,10 @@ impl App {
             args.record.record_seconds,
         );
         if args.record.record {
-            recorder.start();
+            recorder.start()?;
         }
 
-        Self {
+        Ok(Self {
             canvas,
             canvas_cam,
             proj: Projector::new(size),
@@ -103,7 +106,8 @@ impl App {
             recorder,
             quit_after_record: args.record.record,
             screenshot: args.screenshot,
-        }
+            exit_code: 0,
+        })
     }
 
     /// Applies key presses. Returns `false` when the user asked to quit.
@@ -221,10 +225,13 @@ impl App {
         // Read back only after the window draw: macroquad batches draw calls,
         // and the canvas isn't rendered until the camera switches away from it.
         if frame.capture {
-            let done = self
+            let outcome = self
                 .recorder
                 .capture(self.canvas.texture.get_texture_data().bytes);
-            if done && self.quit_after_record {
+            if outcome == Capture::Failed {
+                self.exit_code = 1;
+            }
+            if outcome != Capture::Continue && self.quit_after_record {
                 return false;
             }
         }
@@ -240,9 +247,10 @@ impl App {
         true
     }
 
-    /// Waits for any recording to finish writing.
-    pub fn shutdown(self) {
+    /// Waits for any recording to finish writing. Returns the exit code.
+    pub fn shutdown(self) -> i32 {
         self.recorder.finish_all();
+        self.exit_code
     }
 }
 

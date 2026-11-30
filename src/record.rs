@@ -27,6 +27,15 @@ pub enum Format {
 }
 
 impl Format {
+    /// File extension, or `None` for a directory of frames.
+    pub fn extension(self) -> Option<&'static str> {
+        match self {
+            Format::Mp4 => Some("mp4"),
+            Format::Gif => Some("gif"),
+            Format::Png => None,
+        }
+    }
+
     pub fn default_fps(self) -> u16 {
         match self {
             Format::Mp4 | Format::Png => 60,
@@ -71,21 +80,19 @@ impl Recording {
     pub fn start(opts: &RecordOptions, native: u16) -> Result<Self, String> {
         std::fs::create_dir_all(&opts.dir)
             .map_err(|e| format!("can't create {}: {e}", opts.dir.display()))?;
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let stem = unique_stem(&opts.dir, opts.format);
         let fps = opts.fps.unwrap_or(opts.format.default_fps());
         let size = opts.size.unwrap_or(opts.format.default_size(native));
 
         let (sink, path) = if let Ok(Some((child, stdin, path))) =
-            spawn_ffmpeg(opts.format, fps, native, size, &opts.dir, stamp)
+            spawn_ffmpeg(opts.format, fps, native, size, &opts.dir.join(&stem))
         {
             (Sink::Ffmpeg(child, stdin), path)
         } else {
             if opts.format != Format::Png {
                 eprintln!("ffmpeg not available, recording PNG frames instead");
             }
-            let dir = opts.dir.join(format!("trippy-{stamp}"));
+            let dir = opts.dir.join(&stem);
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("can't create {}: {e}", dir.display()))?;
             (Sink::Png(dir.clone()), dir)
@@ -131,9 +138,13 @@ impl Recording {
     }
 
     /// Queues one RGBA frame. Blocks briefly if the encoder is behind.
-    pub fn push(&mut self, rgba: Vec<u8>) {
+    /// Returns `false` if the writer has stopped (e.g. ffmpeg exited).
+    pub fn push(&mut self, rgba: Vec<u8>) -> bool {
         if self.tx.send(rgba).is_ok() {
             self.frames += 1;
+            true
+        } else {
+            false
         }
     }
 
@@ -151,6 +162,17 @@ impl Recording {
         drop(self.tx);
         self.handle
     }
+}
+
+/// Outcome of [`Recorder::capture`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capture {
+    /// Frame stored; keep going.
+    Continue,
+    /// Frame stored and the length limit was reached; recording stopped.
+    Done,
+    /// The writer stopped accepting frames; recording stopped.
+    Failed,
 }
 
 /// Owns the recording lifecycle for the app: starting/stopping, fixed-step
@@ -182,14 +204,20 @@ impl Recorder {
         self.current.as_ref()
     }
 
-    pub fn start(&mut self) {
+    /// Starts a new clip. Errors are also printed, so callers that can carry
+    /// on (the R key) may ignore them.
+    pub fn start(&mut self) -> Result<(), String> {
         self.acc = 0.0;
         match Recording::start(&self.opts, self.native) {
             Ok(r) => {
                 println!("recording to {}", r.path.display());
                 self.current = Some(r);
+                Ok(())
             }
-            Err(e) => eprintln!("can't start recording: {e}"),
+            Err(e) => {
+                eprintln!("can't start recording: {e}");
+                Err(e)
+            }
         }
     }
 
@@ -203,7 +231,8 @@ impl Recorder {
         if self.current.is_some() {
             self.stop();
         } else {
-            self.start();
+            // Already reported; the app keeps running without recording.
+            let _ = self.start();
         }
     }
 
@@ -226,18 +255,26 @@ impl Recorder {
         }
     }
 
-    /// Adds a frame. Returns `true` if this frame reached the length limit and
-    /// the recording was stopped.
-    pub fn capture(&mut self, rgba: Vec<u8>) -> bool {
+    /// Adds a frame to the current clip, stopping it when the length limit is
+    /// reached or the writer has died.
+    pub fn capture(&mut self, rgba: Vec<u8>) -> Capture {
         let Some(rec) = self.current.as_mut() else {
-            return false;
+            return Capture::Continue;
         };
-        rec.push(rgba);
+        if !rec.push(rgba) {
+            eprintln!(
+                "recording stopped: the encoder quit after {} frames ({})",
+                rec.frames,
+                rec.path.display()
+            );
+            self.stop();
+            return Capture::Failed;
+        }
         if self.limit.is_some_and(|s| rec.seconds() >= s) {
             self.stop();
-            return true;
+            return Capture::Done;
         }
-        false
+        Capture::Continue
     }
 
     /// Stops any recording and waits for all encoders to finish writing.
@@ -252,21 +289,44 @@ impl Recorder {
     }
 }
 
-/// Returns `Ok(None)` for PNG output, or the running ffmpeg process.
+/// A file/directory name in `dir` that no earlier clip uses: a millisecond
+/// timestamp, plus a counter on the rare clash, so restarting a recording
+/// quickly never overwrites the previous clip.
+fn unique_stem(dir: &Path, format: Format) -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    free_stem(dir, format, &format!("trippy-{millis}"))
+}
+
+/// `base`, or `base-2`, `base-3`, … whichever is not yet taken in `dir`.
+fn free_stem(dir: &Path, format: Format, base: &str) -> String {
+    let taken = |stem: &str| match format.extension() {
+        Some(ext) => dir.join(format!("{stem}.{ext}")).exists(),
+        None => dir.join(stem).exists(),
+    };
+    let mut stem = base.to_string();
+    let mut n = 2;
+    while taken(&stem) {
+        stem = format!("{base}-{n}");
+        n += 1;
+    }
+    stem
+}
+
+/// Returns `Ok(None)` for PNG output, or the running ffmpeg process writing to
+/// `stem` plus the format's extension.
 fn spawn_ffmpeg(
     format: Format,
     fps: u16,
     native: u16,
     size: u16,
-    dir: &Path,
-    stamp: u64,
+    stem: &Path,
 ) -> Result<Option<(Child, ChildStdin, PathBuf)>, std::io::Error> {
-    let ext = match format {
-        Format::Mp4 => "mp4",
-        Format::Gif => "gif",
-        Format::Png => return Ok(None),
+    let Some(ext) = format.extension() else {
+        return Ok(None);
     };
-    let path = dir.join(format!("trippy-{stamp}.{ext}"));
+    let path = stem.with_extension(ext);
     // GL readback rows are bottom-up (macroquad's export_png flips them for
     // PNGs), so flip here too.
     let mut filters = String::from("vflip");
@@ -300,4 +360,27 @@ fn spawn_ffmpeg(
     let mut child = cmd.spawn()?;
     let stdin = child.stdin.take().expect("stdin was piped");
     Ok(Some((child, stdin, path)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Format, free_stem};
+
+    #[test]
+    fn free_stem_skips_existing_files_and_dirs() {
+        let dir = std::env::temp_dir().join(format!("trippy-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(free_stem(&dir, Format::Mp4, "clip"), "clip");
+
+        std::fs::write(dir.join("clip.mp4"), b"").unwrap();
+        std::fs::write(dir.join("clip-2.mp4"), b"").unwrap();
+        assert_eq!(free_stem(&dir, Format::Mp4, "clip"), "clip-3");
+        // A GIF of the same name doesn't clash with the MP4.
+        assert_eq!(free_stem(&dir, Format::Gif, "clip"), "clip");
+
+        std::fs::create_dir(dir.join("clip")).unwrap();
+        assert_eq!(free_stem(&dir, Format::Png, "clip"), "clip-2");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
