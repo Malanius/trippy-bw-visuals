@@ -9,7 +9,7 @@ pub const WALL: Color = BLACK;
 pub const SURFACE: Color = WHITE;
 
 /// Draws a quad given in world space as two triangles.
-pub fn draw_world_quad(proj: &Projector, corners: [Vec3; 4], color: Color) {
+pub fn draw_world_quad(proj: Projector, corners: [Vec3; 4], color: Color) {
     let [a, b, c, d] = corners.map(|p| proj.project(p));
     draw_triangle(a, b, c, color);
     draw_triangle(a, c, d, color);
@@ -31,7 +31,7 @@ pub fn ceiling_corners() -> [Vec3; 4] {
 
 /// Clears to the wall colour and draws the ceiling. The floor is drawn by
 /// [`crate::spiral::Spiral`].
-pub fn draw(proj: &Projector) {
+pub fn draw(proj: Projector) {
     clear_background(WALL);
     draw_world_quad(proj, ceiling_corners(), SURFACE);
 }

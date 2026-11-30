@@ -10,8 +10,9 @@ use macroquad::prelude::*;
 
 use crate::corridor;
 use crate::projection::{FLOOR_END_Z, NEAR_Z, Projector};
+use crate::tempo::Tempo;
 
-const VERTEX: &str = r#"#version 100
+const VERTEX: &str = r"#version 100
 attribute vec3 position;
 attribute vec2 texcoord;
 attribute vec4 color0;
@@ -27,9 +28,9 @@ void main() {
     gl_Position = Projection * Model * vec4(position, 1.0);
     canvas_pos = position.xy;
 }
-"#;
+";
 
-const FRAGMENT: &str = r#"#version 100
+const FRAGMENT: &str = r"#version 100
 precision highp float;
 
 varying highp vec2 canvas_pos;
@@ -63,7 +64,7 @@ void main() {
             + floor_color(canvas_pos + vec2(-0.125, -0.375));
     gl_FragColor = vec4(vec3(c * 0.25), 1.0);
 }
-"#;
+";
 
 pub struct Spiral {
     material: Material,
@@ -75,10 +76,14 @@ pub struct Spiral {
     pub speed: f32,
     pub arms: f32,
     pub twist: f32,
+    /// Whether rotation speeds up together with the wall rate.
+    pub linked: bool,
+    /// How strongly a linked spiral follows the rate (1 = proportional).
+    pub follow: f32,
 }
 
 impl Spiral {
-    pub fn new(speed: f32, twist: f32) -> Self {
+    pub fn new(speed: f32, twist: f32, follow: f32, linked: bool) -> Self {
         let material = load_material(
             ShaderSource::Glsl {
                 vertex: VERTEX,
@@ -103,20 +108,31 @@ impl Spiral {
             speed,
             arms: 4.0,
             twist,
+            linked,
+            follow,
         }
     }
 
-    /// `multiplier` scales `speed` for this step (e.g. to follow the wall rate).
+    /// Speed multiplier from the tempo: `(rate/start)^follow` when linked.
+    pub fn multiplier(&self, tempo: &Tempo) -> f32 {
+        if self.linked {
+            tempo.multiplier(self.follow)
+        } else {
+            1.0
+        }
+    }
+
+    /// `multiplier` scales `speed` for this step (see [`Self::multiplier`]).
     pub fn update(&mut self, dt: f32, multiplier: f32) {
         self.angle = (self.angle + self.speed * multiplier * dt).rem_euclid(std::f32::consts::TAU);
     }
 
     /// Draws the floor quad with the spiral pattern.
-    pub fn draw(&self, proj: &Projector) {
+    pub fn draw(&self, proj: Projector) {
         let m = &self.material;
         m.set_uniform("half_size", proj.half_size());
         // Centre of the floor, which matches the reference image.
-        m.set_uniform("center", vec2(0.0, (NEAR_Z + FLOOR_END_Z) * 0.5));
+        m.set_uniform("center", vec2(0.0, f32::midpoint(NEAR_Z, FLOOR_END_Z)));
         m.set_uniform("angle", self.angle);
         m.set_uniform("arms", self.arms);
         m.set_uniform("twist", self.twist);

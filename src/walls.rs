@@ -14,6 +14,7 @@ use macroquad::rand::gen_range;
 
 use crate::corridor::{self, SURFACE};
 use crate::projection::Projector;
+use crate::tempo::Tempo;
 
 #[derive(Clone, Debug)]
 pub struct WallConfig {
@@ -38,7 +39,7 @@ pub struct WallConfig {
     pub fade: f32,
     /// Most rectangles allowed to merge into one connected white shape (the
     /// base value; crowding mode raises it with the rate).
-    pub max_cluster: usize,
+    pub max_cluster: u16,
     /// Placement attempts per spawn before giving up when every spot would
     /// grow a shape past `max_cluster`.
     pub placement_attempts: usize,
@@ -72,12 +73,12 @@ pub struct Pace {
     /// on the walls constant; lower lets the walls fill up.
     pub life_rate: f32,
     /// Most rectangles allowed in one merged shape.
-    pub max_cluster: usize,
+    pub max_cluster: u16,
 }
 
 impl Pace {
     /// Faster flicker, same crowding.
-    pub fn uniform(rate: f32, max_cluster: usize) -> Self {
+    pub fn uniform(rate: f32, max_cluster: u16) -> Self {
         Self {
             spawn_rate: rate,
             life_rate: rate,
@@ -86,10 +87,65 @@ impl Pace {
     }
 }
 
+/// Crowding mode: as the rate rises, merged shapes may grow and the walls fill
+/// up, instead of the rectangle count staying constant.
+#[derive(Clone, Copy, Debug)]
+pub struct Crowding {
+    pub enabled: bool,
+    /// Cluster cap = base cap * (rate/start)^this.
+    pub cap_follow: f32,
+    /// Rectangle count grows by (rate/start)^this.
+    pub density_follow: f32,
+}
+
+impl Crowding {
+    /// Pace for this frame, plus the density multiplier (for the HUD).
+    pub fn pace(&self, tempo: &Tempo, base_cap: u16) -> (Pace, f32) {
+        if !self.enabled {
+            return (Pace::uniform(tempo.rate, base_cap), 1.0);
+        }
+        // Lifetimes shrink less than spawn intervals, so the count grows by
+        // `density`.
+        let density = tempo.multiplier(self.density_follow);
+        let cap = (f32::from(base_cap) * tempo.multiplier(self.cap_follow))
+            .round()
+            .clamp(1.0, f32::from(u16::MAX));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 1..=u16::MAX and rounded just above"
+        )]
+        let max_cluster = cap as u16;
+        let pace = Pace {
+            spawn_rate: tempo.rate,
+            life_rate: tempo.rate / density,
+            max_cluster,
+        };
+        (pace, density)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    const BOTH: [Side; 2] = [Side::Left, Side::Right];
+
+    /// The wall's x coordinate in world space.
+    fn x(self) -> f32 {
+        match self {
+            Side::Left => -1.0,
+            Side::Right => 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct WallRect {
-    /// -1.0 = left wall, 1.0 = right wall.
-    side: f32,
+    side: Side,
     z0: f32,
     z1: f32,
     y0: f32,
@@ -101,7 +157,7 @@ struct WallRect {
 
 impl WallRect {
     fn corners(&self) -> [Vec3; 4] {
-        let x = self.side;
+        let x = self.side.x();
         [
             vec3(x, self.y0, self.z0),
             vec3(x, self.y1, self.z0),
@@ -112,6 +168,10 @@ impl WallRect {
 
     /// Brightness in [0, 1]: smooth ramp up after birth, down before expiry.
     fn brightness(&self, now: f64) -> f32 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "value is clamped to [0, 1]"
+        )]
         let edge = ((now - self.born).min(self.expires - now) / self.fade).clamp(0.0, 1.0) as f32;
         edge * edge * (3.0 - 2.0 * edge)
     }
@@ -144,8 +204,10 @@ impl Walls {
     /// Runs the simulation for `secs` so the walls start populated instead of empty.
     pub fn prewarm(&mut self, secs: f32, pace: Pace) {
         let step = 1.0 / 60.0;
-        for _ in 0..(secs / step) as usize {
+        let mut t = 0.0;
+        while t < secs {
             self.update(step, pace);
+            t += step;
         }
     }
 
@@ -158,10 +220,10 @@ impl Walls {
     /// Measured on `spawn_clock`, i.e. at rate 1.0.
     fn gap(&self) -> f64 {
         let u: f32 = gen_range(0.0, 1.0);
-        (-(1.0 - u).ln() / self.cfg.spawns_per_sec) as f64
+        f64::from(-(1.0 - u).ln() / self.cfg.spawns_per_sec)
     }
 
-    fn spawn(&self, side: f32, born: f64, life_rate: f32) -> WallRect {
+    fn spawn(&self, side: Side, born: f64, life_rate: f32) -> WallRect {
         let c = &self.cfg;
         let height = gen_range(c.height_min, c.height_max).min(2.0 - 2.0 * c.margin);
         let y0 = -height * 0.5;
@@ -169,7 +231,7 @@ impl Walls {
         let width = height
             * (c.min_width_ratio + (1.0 - c.min_width_ratio) * gen_range(0.0f32, 1.0).powf(1.2));
         let z0 = gen_range(c.near_z, c.far_z);
-        let life = (gen_range(c.life_min, c.life_max) / life_rate) as f64;
+        let life = f64::from(gen_range(c.life_min, c.life_max) / life_rate);
         WallRect {
             side,
             z0,
@@ -178,13 +240,13 @@ impl Walls {
             y1: y0 + height,
             born,
             expires: born + life,
-            fade: (c.fade as f64).min(life * 0.3),
+            fade: f64::from(c.fade).min(life * 0.3),
         }
     }
 
     /// Tries random placements until one keeps every merged shape within
     /// `pace.max_cluster` rectangles. Returns `None` (spawn skipped) if none fit.
-    fn spawn_fitting(&self, side: f32, born: f64, pace: Pace) -> Option<WallRect> {
+    fn spawn_fitting(&self, side: Side, born: f64, pace: Pace) -> Option<WallRect> {
         let spans: Vec<(f32, f32)> = self
             .rects
             .iter()
@@ -193,16 +255,16 @@ impl Walls {
             .collect();
         (0..self.cfg.placement_attempts)
             .map(|_| self.spawn(side, born, pace.life_rate))
-            .find(|r| cluster_size_with(&spans, (r.z0, r.z1)) <= pace.max_cluster)
+            .find(|r| cluster_size_with(&spans, (r.z0, r.z1)) <= usize::from(pace.max_cluster))
     }
 
     /// Advances time by `dt`.
     pub fn update(&mut self, dt: f32, pace: Pace) {
         // Clamp so a stalled frame doesn't trigger a burst of spawns.
-        let dt = dt.min(0.1) as f64;
+        let dt = f64::from(dt.min(0.1));
         self.time += dt;
-        self.spawn_clock += dt * pace.spawn_rate as f64;
-        for (i, side) in [-1.0, 1.0].into_iter().enumerate() {
+        self.spawn_clock += dt * f64::from(pace.spawn_rate);
+        for (i, side) in Side::BOTH.into_iter().enumerate() {
             while self.next_spawn[i] <= self.spawn_clock {
                 if let Some(rect) = self.spawn_fitting(side, self.time, pace) {
                     self.rects.push(rect);
@@ -214,7 +276,7 @@ impl Walls {
         self.rects.retain(|r| r.expires > now);
     }
 
-    pub fn draw(&self, proj: &Projector) {
+    pub fn draw(&self, proj: Projector) {
         let mut lit: Vec<(f32, &WallRect)> = self
             .rects
             .iter()

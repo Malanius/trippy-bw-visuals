@@ -1,0 +1,258 @@
+//! Ties the scene, controls, HUD and recording together; one call per frame.
+
+use macroquad::prelude::*;
+
+use crate::cli::Args;
+use crate::corridor;
+use crate::hud;
+use crate::projection::Projector;
+use crate::record::Recorder;
+use crate::spiral::Spiral;
+use crate::tempo::Tempo;
+use crate::walls::{Crowding, Pace, Walls};
+
+/// Internal square canvas resolution. Everything renders here first, then gets
+/// scaled into the window, so the look (and exports) are resolution-stable.
+pub const CANVAS_SIZE: u16 = 1080;
+
+/// Window-level toggles.
+#[derive(Default)]
+struct View {
+    show_hud: bool,
+    paused: bool,
+    fullscreen: bool,
+}
+
+pub struct App {
+    canvas: RenderTarget,
+    canvas_cam: Camera2D,
+    proj: Projector,
+    seed: u64,
+
+    tempo: Tempo,
+    spiral: Spiral,
+    walls: Walls,
+    crowding: Crowding,
+    base_cap: u16,
+
+    view: View,
+    recorder: Recorder,
+    /// Quit once a `--record-seconds` clip started by `--record` is saved.
+    quit_after_record: bool,
+    screenshot: Option<String>,
+}
+
+/// What `advance` decided for this frame; used after drawing.
+pub struct Frame {
+    capture: bool,
+    pace: Pace,
+    density: f32,
+    spiral_mult: f32,
+}
+
+impl App {
+    pub fn new(args: Args) -> Self {
+        let canvas = render_target_msaa(u32::from(CANVAS_SIZE), u32::from(CANVAS_SIZE));
+        canvas.texture.set_filter(FilterMode::Linear);
+        let size = f32::from(CANVAS_SIZE);
+        let mut canvas_cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, size, size));
+        canvas_cam.render_target = Some(canvas.clone());
+
+        let seed = args.seed.unwrap_or_else(|| miniquad::date::now().to_bits());
+        macroquad::rand::srand(seed);
+
+        let t = &args.tempo;
+        let tempo = Tempo {
+            rate: t.rate,
+            base_rate: t.rate,
+            max_rate: t.max_rate,
+            accelerating: t.accel,
+            strength: t.accel_strength,
+            curve: t.accel_curve,
+        };
+        let s = &args.spiral;
+        let spiral = Spiral::new(s.speed, s.twist, s.follow, !s.unlinked);
+        let wall_cfg = args.walls.config();
+        let base_cap = wall_cfg.max_cluster;
+        let mut walls = Walls::new(wall_cfg);
+        walls.prewarm(5.0, Pace::uniform(tempo.rate, base_cap));
+
+        let mut recorder = Recorder::new(
+            args.record.options(),
+            CANVAS_SIZE,
+            args.record.record_seconds,
+        );
+        if args.record.record {
+            recorder.start();
+        }
+
+        Self {
+            canvas,
+            canvas_cam,
+            proj: Projector::new(size),
+            seed,
+            tempo,
+            spiral,
+            walls,
+            crowding: args.walls.crowding(),
+            base_cap,
+            view: View {
+                show_hud: !args.no_hud,
+                ..View::default()
+            },
+            recorder,
+            quit_after_record: args.record.record,
+            screenshot: args.screenshot,
+        }
+    }
+
+    /// Applies key presses. Returns `false` when the user asked to quit.
+    pub fn handle_input(&mut self) -> bool {
+        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Q) {
+            return false;
+        }
+        let tempo = &mut self.tempo;
+        if is_key_pressed(KeyCode::A) {
+            tempo.accelerating = !tempo.accelerating;
+        }
+        if is_key_pressed(KeyCode::Up) {
+            tempo.scale(1.1);
+        }
+        if is_key_pressed(KeyCode::Down) {
+            tempo.scale(1.0 / 1.1);
+        }
+        if is_key_pressed(KeyCode::Period) {
+            tempo.scale_max(1.1);
+        }
+        if is_key_pressed(KeyCode::Comma) {
+            tempo.scale_max(1.0 / 1.1);
+        }
+        if is_key_pressed(KeyCode::Key0) {
+            tempo.reset();
+        }
+        if is_key_pressed(KeyCode::RightBracket) {
+            self.spiral.speed += 0.025;
+        }
+        if is_key_pressed(KeyCode::LeftBracket) {
+            self.spiral.speed -= 0.025;
+        }
+        if is_key_pressed(KeyCode::S) {
+            self.spiral.linked = !self.spiral.linked;
+        }
+        if is_key_pressed(KeyCode::C) {
+            self.crowding.enabled = !self.crowding.enabled;
+        }
+        if is_key_pressed(KeyCode::Space) {
+            self.view.paused = !self.view.paused;
+        }
+        if is_key_pressed(KeyCode::H) {
+            self.view.show_hud = !self.view.show_hud;
+        }
+        if is_key_pressed(KeyCode::R) {
+            self.recorder.toggle();
+        }
+        if is_key_pressed(KeyCode::F) {
+            self.view.fullscreen = !self.view.fullscreen;
+            set_fullscreen(self.view.fullscreen);
+        }
+        true
+    }
+
+    /// Steps the simulation for this frame.
+    pub fn advance(&mut self) -> Frame {
+        let (dt, capture) = if self.view.paused {
+            (0.0, false)
+        } else {
+            self.recorder.advance(get_frame_time())
+        };
+        self.tempo.update(dt);
+        let spiral_mult = self.spiral.multiplier(&self.tempo);
+        self.spiral.update(dt, spiral_mult);
+        let (pace, density) = self.crowding.pace(&self.tempo, self.base_cap);
+        self.walls.update(dt, pace);
+        Frame {
+            capture,
+            pace,
+            density,
+            spiral_mult,
+        }
+    }
+
+    /// Renders the canvas, shows it in the window, and handles capture.
+    /// Returns `false` when the app should exit.
+    pub fn draw(&mut self, frame: &Frame) -> bool {
+        set_camera(&self.canvas_cam);
+        corridor::draw(self.proj);
+        self.spiral.draw(self.proj);
+        self.walls.draw(self.proj);
+
+        set_default_camera();
+        clear_background(BLACK);
+        let dst = letterbox();
+        draw_texture_ex(
+            &self.canvas.texture,
+            dst.x,
+            dst.y,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(dst.size()),
+                // Render-target textures are stored bottom-up; flip so the
+                // canvas shows upright in the window.
+                flip_y: true,
+                ..Default::default()
+            },
+        );
+
+        if self.view.show_hud {
+            hud::draw(&hud::HudInfo {
+                tempo: &self.tempo,
+                spiral_speed: self.spiral.speed,
+                spiral_mult: frame.spiral_mult,
+                spiral_linked: self.spiral.linked,
+                rects: self.walls.count(),
+                crowding: self.crowding.enabled,
+                cluster_cap: frame.pace.max_cluster,
+                density: frame.density,
+                paused: self.view.paused,
+                seed: self.seed,
+            });
+        }
+
+        // Read back only after the window draw: macroquad batches draw calls,
+        // and the canvas isn't rendered until the camera switches away from it.
+        if frame.capture {
+            let done = self
+                .recorder
+                .capture(self.canvas.texture.get_texture_data().bytes);
+            if done && self.quit_after_record {
+                return false;
+            }
+        }
+        if let Some(rec) = self.recorder.current() {
+            hud::draw_recording(rec.seconds(), rec.frames);
+        }
+
+        if let Some(path) = &self.screenshot {
+            self.canvas.texture.get_texture_data().export_png(path);
+            get_screen_data().export_png(&format!("{path}.window.png"));
+            return false;
+        }
+        true
+    }
+
+    /// Waits for any recording to finish writing.
+    pub fn shutdown(self) {
+        self.recorder.finish_all();
+    }
+}
+
+/// Largest centred square that fits the window.
+fn letterbox() -> Rect {
+    let side = screen_width().min(screen_height());
+    Rect::new(
+        (screen_width() - side) * 0.5,
+        (screen_height() - side) * 0.5,
+        side,
+        side,
+    )
+}

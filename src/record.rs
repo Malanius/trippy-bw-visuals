@@ -7,8 +7,9 @@
 //! The main loop runs a fixed timestep while recording, so a slow frame never
 //! drops or stretches time in the output.
 
-use std::io::Write;
-use std::path::PathBuf;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
@@ -26,7 +27,7 @@ pub enum Format {
 }
 
 impl Format {
-    pub fn default_fps(self) -> u32 {
+    pub fn default_fps(self) -> u16 {
         match self {
             Format::Mp4 | Format::Png => 60,
             // GIF frame delays are whole centiseconds; 25 fps = exactly 4 cs.
@@ -34,7 +35,7 @@ impl Format {
         }
     }
 
-    pub fn default_size(self, native: u32) -> u32 {
+    pub fn default_size(self, native: u16) -> u16 {
         match self {
             // Keeps GIFs a sensible file size.
             Format::Gif => native / 2,
@@ -46,17 +47,18 @@ impl Format {
 #[derive(Clone, Debug)]
 pub struct RecordOptions {
     pub format: Format,
-    pub fps: Option<u32>,
-    pub size: Option<u32>,
+    pub fps: Option<u16>,
+    pub size: Option<u16>,
     pub dir: PathBuf,
 }
 
+/// One clip being written.
 pub struct Recording {
     tx: SyncSender<Vec<u8>>,
     handle: JoinHandle<()>,
     pub path: PathBuf,
-    pub fps: u32,
-    pub frames: u64,
+    pub fps: u16,
+    pub frames: u32,
 }
 
 enum Sink {
@@ -66,27 +68,27 @@ enum Sink {
 
 impl Recording {
     /// Starts a recording of `native`×`native` RGBA frames.
-    pub fn start(opts: &RecordOptions, native: u32) -> Result<Self, String> {
+    pub fn start(opts: &RecordOptions, native: u16) -> Result<Self, String> {
         std::fs::create_dir_all(&opts.dir)
             .map_err(|e| format!("can't create {}: {e}", opts.dir.display()))?;
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs());
         let fps = opts.fps.unwrap_or(opts.format.default_fps());
         let size = opts.size.unwrap_or(opts.format.default_size(native));
 
-        let (sink, path) = match spawn_ffmpeg(opts.format, fps, native, size, &opts.dir, stamp) {
-            Ok(Some((child, stdin, path))) => (Sink::Ffmpeg(child, stdin), path),
-            Ok(None) | Err(_) => {
-                if opts.format != Format::Png {
-                    eprintln!("ffmpeg not available, recording PNG frames instead");
-                }
-                let dir = opts.dir.join(format!("trippy-{stamp}"));
-                std::fs::create_dir_all(&dir)
-                    .map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-                (Sink::Png(dir.clone()), dir)
+        let (sink, path) = if let Ok(Some((child, stdin, path))) =
+            spawn_ffmpeg(opts.format, fps, native, size, &opts.dir, stamp)
+        {
+            (Sink::Ffmpeg(child, stdin), path)
+        } else {
+            if opts.format != Format::Png {
+                eprintln!("ffmpeg not available, recording PNG frames instead");
             }
+            let dir = opts.dir.join(format!("trippy-{stamp}"));
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+            (Sink::Png(dir.clone()), dir)
         };
 
         let (tx, rx) = sync_channel::<Vec<u8>>(4);
@@ -110,8 +112,8 @@ impl Recording {
                 for (i, bytes) in rx.into_iter().enumerate() {
                     let img = Image {
                         bytes,
-                        width: native as u16,
-                        height: native as u16,
+                        width: native,
+                        height: native,
                     };
                     img.export_png(&dir.join(format!("frame_{i:05}.png")).to_string_lossy());
                 }
@@ -135,12 +137,12 @@ impl Recording {
         }
     }
 
-    pub fn seconds(&self) -> f32 {
-        self.frames as f32 / self.fps as f32
+    pub fn seconds(&self) -> f64 {
+        f64::from(self.frames) / f64::from(self.fps)
     }
 
     pub fn step(&self) -> f32 {
-        1.0 / self.fps as f32
+        1.0 / f32::from(self.fps)
     }
 
     /// Closes the stream. Encoding finishes in the background; join the
@@ -151,13 +153,112 @@ impl Recording {
     }
 }
 
+/// Owns the recording lifecycle for the app: starting/stopping, fixed-step
+/// pacing, the optional length limit, and encoders still finishing.
+pub struct Recorder {
+    opts: RecordOptions,
+    native: u16,
+    /// Stop automatically after this many seconds of footage.
+    limit: Option<f64>,
+    current: Option<Recording>,
+    finishing: Vec<JoinHandle<()>>,
+    /// Real time accumulated toward the next fixed step.
+    acc: f32,
+}
+
+impl Recorder {
+    pub fn new(opts: RecordOptions, native: u16, limit: Option<f64>) -> Self {
+        Self {
+            opts,
+            native,
+            limit,
+            current: None,
+            finishing: Vec::new(),
+            acc: 0.0,
+        }
+    }
+
+    pub fn current(&self) -> Option<&Recording> {
+        self.current.as_ref()
+    }
+
+    pub fn start(&mut self) {
+        self.acc = 0.0;
+        match Recording::start(&self.opts, self.native) {
+            Ok(r) => {
+                println!("recording to {}", r.path.display());
+                self.current = Some(r);
+            }
+            Err(e) => eprintln!("can't start recording: {e}"),
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(r) = self.current.take() {
+            self.finishing.push(r.finish());
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        if self.current.is_some() {
+            self.stop();
+        } else {
+            self.start();
+        }
+    }
+
+    /// Simulation step for this frame and whether to capture it.
+    ///
+    /// While recording, time advances in fixed steps of 1/fps and every step is
+    /// captured. Steps are paced to real time when rendering keeps up; if it
+    /// can't, the window slows down instead of the video skipping.
+    pub fn advance(&mut self, frame_time: f32) -> (f32, bool) {
+        let Some(rec) = &self.current else {
+            return (frame_time, false);
+        };
+        let step = rec.step();
+        self.acc += frame_time;
+        if self.acc >= step {
+            self.acc = (self.acc - step).min(step);
+            (step, true)
+        } else {
+            (0.0, false)
+        }
+    }
+
+    /// Adds a frame. Returns `true` if this frame reached the length limit and
+    /// the recording was stopped.
+    pub fn capture(&mut self, rgba: Vec<u8>) -> bool {
+        let Some(rec) = self.current.as_mut() else {
+            return false;
+        };
+        rec.push(rgba);
+        if self.limit.is_some_and(|s| rec.seconds() >= s) {
+            self.stop();
+            return true;
+        }
+        false
+    }
+
+    /// Stops any recording and waits for all encoders to finish writing.
+    pub fn finish_all(mut self) {
+        self.stop();
+        if !self.finishing.is_empty() {
+            println!("finishing recording…");
+        }
+        for h in self.finishing {
+            let _ = h.join();
+        }
+    }
+}
+
 /// Returns `Ok(None)` for PNG output, or the running ffmpeg process.
 fn spawn_ffmpeg(
     format: Format,
-    fps: u32,
-    native: u32,
-    size: u32,
-    dir: &std::path::Path,
+    fps: u16,
+    native: u16,
+    size: u16,
+    dir: &Path,
     stamp: u64,
 ) -> Result<Option<(Child, ChildStdin, PathBuf)>, std::io::Error> {
     let ext = match format {
@@ -170,7 +271,7 @@ fn spawn_ffmpeg(
     // PNGs), so flip here too.
     let mut filters = String::from("vflip");
     if size != native {
-        filters.push_str(&format!(",scale={size}:{size}:flags=lanczos"));
+        let _ = write!(filters, ",scale={size}:{size}:flags=lanczos");
     }
 
     let mut cmd = Command::new("ffmpeg");

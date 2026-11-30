@@ -26,11 +26,11 @@ impl Projector {
         }
     }
 
-    pub fn half_size(&self) -> f32 {
+    pub fn half_size(self) -> f32 {
         self.half
     }
 
-    pub fn project(&self, p: Vec3) -> Vec2 {
+    pub fn project(self, p: Vec3) -> Vec2 {
         let inv_z = 1.0 / p.z;
         vec2(
             self.half * (1.0 + p.x * inv_z),
