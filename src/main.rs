@@ -1,9 +1,11 @@
 mod corridor;
 mod projection;
+mod spiral;
 
 use macroquad::prelude::*;
 
 use projection::Projector;
+use spiral::Spiral;
 
 /// Internal square canvas resolution. Everything renders here first, then gets
 /// scaled into the window, so the look (and later, exports) is resolution-stable.
@@ -52,11 +54,15 @@ async fn main() {
     canvas_cam.render_target = Some(canvas.clone());
     let proj = Projector::new(size);
 
+    let mut spiral = Spiral::new();
     let screenshot = screenshot_arg();
 
     loop {
+        spiral.update(get_frame_time());
+
         set_camera(&canvas_cam);
         corridor::draw(&proj);
+        spiral.draw(&proj);
 
         set_default_camera();
         clear_background(BLACK);

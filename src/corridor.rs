@@ -29,8 +29,9 @@ pub fn ceiling_corners() -> [Vec3; 4] {
     floor_corners().map(|p| vec3(p.x, -p.y, p.z))
 }
 
+/// Clears to the wall colour and draws the ceiling. The floor is drawn by
+/// [`crate::spiral::Spiral`].
 pub fn draw(proj: &Projector) {
     clear_background(WALL);
     draw_world_quad(proj, ceiling_corners(), SURFACE);
-    draw_world_quad(proj, floor_corners(), SURFACE);
 }
