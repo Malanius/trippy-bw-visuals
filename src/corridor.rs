@@ -3,7 +3,7 @@
 
 use macroquad::prelude::*;
 
-use crate::projection::{FLOOR_END_Z, Projector};
+use crate::projection::{FLOOR_END_Z, NEAR_Z, Projector};
 
 pub const WALL: Color = BLACK;
 pub const SURFACE: Color = WHITE;
@@ -15,15 +15,14 @@ pub fn draw_world_quad(proj: Projector, corners: [Vec3; 4], color: Color) {
     draw_triangle(a, c, d, color);
 }
 
-/// Floor quad corners in world space, near edge first. The near edge is the
-/// nearest depth still in view, so a tall canvas shows more floor.
+/// Floor quad corners in world space, near edge first.
 pub fn floor_corners(proj: Projector) -> [Vec3; 4] {
-    let near = proj.floor_near_z();
+    let t = proj.tube();
     [
-        vec3(-1.0, -1.0, near),
-        vec3(1.0, -1.0, near),
-        vec3(1.0, -1.0, FLOOR_END_Z),
-        vec3(-1.0, -1.0, FLOOR_END_Z),
+        vec3(-t.x, -t.y, NEAR_Z),
+        vec3(t.x, -t.y, NEAR_Z),
+        vec3(t.x, -t.y, FLOOR_END_Z),
+        vec3(-t.x, -t.y, FLOOR_END_Z),
     ]
 }
 

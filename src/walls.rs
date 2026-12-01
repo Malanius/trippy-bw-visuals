@@ -179,13 +179,18 @@ struct WallRect {
 }
 
 impl WallRect {
-    fn corners(&self) -> [Vec3; 4] {
-        let x = self.side.x();
+    /// World corners in a corridor of half-size `tube`. Rectangles are
+    /// simulated in a cube corridor and stretched with it: taller with a taller
+    /// wall (so still never wider than tall), and the layout is the same for
+    /// every aspect.
+    fn corners(&self, tube: Vec2) -> [Vec3; 4] {
+        let x = self.side.x() * tube.x;
+        let (y0, y1) = (self.y0 * tube.y, self.y1 * tube.y);
         [
-            vec3(x, self.y0, self.z0),
-            vec3(x, self.y1, self.z0),
-            vec3(x, self.y1, self.z1),
-            vec3(x, self.y0, self.z1),
+            vec3(x, y0, self.z0),
+            vec3(x, y1, self.z0),
+            vec3(x, y1, self.z1),
+            vec3(x, y0, self.z1),
         ]
     }
 
@@ -319,7 +324,7 @@ impl Walls {
         lit.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (b, r) in lit {
             let color = Color::new(SURFACE.r * b, SURFACE.g * b, SURFACE.b * b, 1.0);
-            corridor::draw_world_quad(proj, r.corners(), color);
+            corridor::draw_world_quad(proj, r.corners(proj.tube()), color);
         }
     }
 }

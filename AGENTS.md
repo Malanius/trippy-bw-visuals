@@ -7,8 +7,9 @@ or moves needs the user's sign-off before it lands on `main`.
 ## The visual (confirmed with the user)
 
 - Square view, one vanishing point in the centre, static camera. Other
-  aspects (`--aspect`) show more of the same cube corridor around the square
-  view; never stretch the corridor to fit the frame.
+  aspects (`--aspect`) stretch the corridor's cross-section to the frame, so
+  its near edge always fills the frame. The spiral stays circular on the
+  floor; wall rectangles stretch with the wall height only.
 - Ceiling and floor are white and end at the middle third of the frame. The
   black walls continue to the vanishing point.
 - Floor: a 4-arm black/white spiral lying flat on the floor plane in true
@@ -37,10 +38,10 @@ Don't merge or revive it.
   → `draw`. `advance` runs whole fixed 120 Hz ticks; never feed the real
   frame time into the simulation, or same-seed runs stop matching.
 - `src/projection.rs`: world-to-canvas projection. The corridor is a tube with
-  walls at x = ±1, floor/ceiling at y = ∓1, focal length 1 in units of half
-  the canvas's short side, square-view edge at z = 1, floor end at z = 3.
-  Wider or taller canvases see the walls or floor closer than z = 1, so their
-  near depths come from the projector.
+  walls at x = ±tube.x, floor/ceiling at y = ∓tube.y (`Projector::tube`,
+  (1, 1) when square), focal length 1 in units of half the canvas's short
+  side, near edge at z = 1, floor end at z = 3. Rectangles are simulated in
+  the cube and scaled by `tube` when drawn, so layouts match across aspects.
 - `src/aspect.rs`: `--aspect` parsing and pixel sizes (even long side).
 - `src/corridor.rs`: background, ceiling, and the quad helper used everywhere.
 - `src/spiral.rs`: floor material. The fragment shader un-projects each pixel

@@ -96,10 +96,7 @@ impl App {
         let s = &args.spiral;
         let spiral = Spiral::new(s.speed, s.twist, s.follow, !s.unlinked);
         let proj = Projector::new(w, h);
-        let mut wall_cfg = args.walls.config();
-        // Keep the same overflow past the nearest visible wall depth, so wide
-        // frames get rectangles right up to their side edges.
-        wall_cfg.near_z *= proj.wall_near_z();
+        let wall_cfg = args.walls.config();
         let base_cap = wall_cfg.max_cluster;
         let mut walls = Walls::new(wall_cfg, seed);
         walls.prewarm(PREWARM_TICKS, TICK, Pace::uniform(tempo.rate, base_cap));

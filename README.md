@@ -77,9 +77,10 @@ trippy-bw-visuals --aspect 16:9                   # widescreen
 ### Aspect ratio
 
 The square is the original view. `--aspect W:H` (for example `16:9`, `9:16`
-or `4:5`) shows more of the same corridor around it: wider frames add wall at
-the sides, taller ones add floor and ceiling. The corridor itself is never
-stretched. With `--aspect 16:9`, fullscreen (`F`) fills a 16:9 monitor.
+or `4:5`) shapes the corridor like the frame, so it still fills the frame edge
+to edge: wider frames get a wider corridor, taller ones a taller one. The
+floor spiral stays circular, and wall rectangles grow taller with the wall.
+With `--aspect 16:9`, fullscreen (`F`) fills a 16:9 monitor.
 
 The same seed and flags play the same show, frame for frame, as long as
 nothing is changed with the keys during the run. The simulation runs in fixed

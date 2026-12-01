@@ -37,6 +37,7 @@ varying highp vec2 canvas_pos;
 
 uniform vec2 half_size;    // canvas width and height / 2
 uniform float scale;       // pixels per unit of x/z: half the short side
+uniform float floor_y;     // floor height below the camera (corridor half-height)
 uniform vec2 center;       // spiral centre on the floor, (x, z)
 uniform float angle;       // current rotation, radians
 uniform float arms;        // number of black arms
@@ -46,8 +47,9 @@ uniform float twist;       // radians of curl per world unit of radius
 float floor_color(vec2 px) {
     // Canvas pixel -> view coords, y up; [-1, 1] across the centred square.
     vec2 ndc = vec2(px.x - half_size.x, half_size.y - px.y) / scale;
-    // On the floor plane y = -1, so ndc.y = -1 / z.
-    float z = -1.0 / ndc.y;
+    // On the floor plane y = -floor_y, so ndc.y = -floor_y / z. The pattern
+    // stays circular in world space, so a wider floor shows more of it.
+    float z = -floor_y / ndc.y;
     vec2 p = vec2(ndc.x * z, z) - center;
 
     float r = length(p);
@@ -94,6 +96,7 @@ impl Spiral {
                 uniforms: vec![
                     UniformDesc::new("half_size", UniformType::Float2),
                     UniformDesc::new("scale", UniformType::Float1),
+                    UniformDesc::new("floor_y", UniformType::Float1),
                     UniformDesc::new("center", UniformType::Float2),
                     UniformDesc::new("angle", UniformType::Float1),
                     UniformDesc::new("arms", UniformType::Float1),
@@ -134,6 +137,7 @@ impl Spiral {
         let m = &self.material;
         m.set_uniform("half_size", proj.half());
         m.set_uniform("scale", proj.scale());
+        m.set_uniform("floor_y", proj.tube().y);
         // Centre of the floor, which matches the reference image.
         m.set_uniform("center", vec2(0.0, f32::midpoint(NEAR_Z, FLOOR_END_Z)));
         m.set_uniform("angle", self.angle);
