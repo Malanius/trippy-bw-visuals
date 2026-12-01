@@ -80,7 +80,6 @@ impl App {
         canvas_cam.render_target = Some(canvas.clone());
 
         let seed = args.seed.unwrap_or_else(|| miniquad::date::now().to_bits());
-        macroquad::rand::srand(seed);
 
         let t = &args.tempo;
         let tempo = Tempo {
@@ -95,7 +94,7 @@ impl App {
         let spiral = Spiral::new(s.speed, s.twist, s.follow, !s.unlinked);
         let wall_cfg = args.walls.config();
         let base_cap = wall_cfg.max_cluster;
-        let mut walls = Walls::new(wall_cfg);
+        let mut walls = Walls::new(wall_cfg, seed);
         walls.prewarm(PREWARM_TICKS, TICK, Pace::uniform(tempo.rate, base_cap));
 
         let mut recorder = Recorder::new(

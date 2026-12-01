@@ -4,6 +4,7 @@ mod corridor;
 mod hud;
 mod projection;
 mod record;
+mod rng;
 mod spiral;
 mod tempo;
 mod walls;

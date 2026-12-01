@@ -10,10 +10,10 @@
 //! a max-blend done with draw order.
 
 use macroquad::prelude::*;
-use macroquad::rand::gen_range;
 
 use crate::corridor::{self, SURFACE};
 use crate::projection::Projector;
+use crate::rng::Key;
 use crate::tempo::Tempo;
 
 #[derive(Clone, Debug)]
@@ -134,6 +134,13 @@ enum Side {
 impl Side {
     const BOTH: [Side; 2] = [Side::Left, Side::Right];
 
+    fn index(self) -> usize {
+        match self {
+            Side::Left => 0,
+            Side::Right => 1,
+        }
+    }
+
     /// The wall's x coordinate in world space.
     fn x(self) -> f32 {
         match self {
@@ -143,7 +150,23 @@ impl Side {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// What a random value is used for; part of its key.
+#[derive(Clone, Copy)]
+enum Draw {
+    Gap,
+    Height,
+    Width,
+    Depth,
+    Life,
+}
+
+/// Key of spawn `n` on `side`. Its gap (the wait before it) and its placement
+/// attempts all derive from this.
+fn spawn_key(key: Key, side: Side, n: u64) -> Key {
+    key.with(side as u64).with(n)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct WallRect {
     side: Side,
     z0: f32,
@@ -186,18 +209,25 @@ pub struct Walls {
     spawn_clock: f64,
     /// Next spawn per wall (left, right), on `spawn_clock`.
     next_spawn: [f64; 2],
+    /// Number of the next spawn per wall; keys its random values.
+    spawn_no: [u64; 2],
+    key: Key,
 }
 
 impl Walls {
-    pub fn new(cfg: WallConfig) -> Self {
+    pub fn new(cfg: WallConfig, seed: u64) -> Self {
         let mut walls = Self {
             cfg,
             rects: Vec::new(),
             time: 0.0,
             spawn_clock: 0.0,
             next_spawn: [0.0; 2],
+            spawn_no: [0; 2],
+            key: Key::new(seed),
         };
-        walls.next_spawn = [walls.gap(), walls.gap()];
+        for side in Side::BOTH {
+            walls.next_spawn[side.index()] = walls.gap(spawn_key(walls.key, side, 0));
+        }
         walls
     }
 
@@ -215,20 +245,24 @@ impl Walls {
     /// Waiting time until the next spawn: exponential, so spawns form a Poisson
     /// process and intervals look truly random.
     /// Measured on `spawn_clock`, i.e. at rate 1.0.
-    fn gap(&self) -> f64 {
-        let u: f32 = gen_range(0.0, 1.0);
+    fn gap(&self, spawn: Key) -> f64 {
+        let u = spawn.with(Draw::Gap as u64).unit();
         f64::from(-(1.0 - u).ln() / self.cfg.spawns_per_sec)
     }
 
-    fn spawn(&self, side: Side, born: f64, life_rate: f32) -> WallRect {
+    /// One candidate placement; `attempt` keys its random values.
+    fn spawn(&self, side: Side, attempt: Key, born: f64, life_rate: f32) -> WallRect {
         let c = &self.cfg;
-        let height = gen_range(c.height_min, c.height_max).min(2.0 - 2.0 * c.margin);
+        let draw = |what: Draw| attempt.with(what as u64);
+        let height = draw(Draw::Height)
+            .range(c.height_min, c.height_max)
+            .min(2.0 - 2.0 * c.margin);
         let y0 = -height * 0.5;
         // Bias toward narrow rectangles; never wider than tall.
         let width = height
-            * (c.min_width_ratio + (1.0 - c.min_width_ratio) * gen_range(0.0f32, 1.0).powf(1.2));
-        let z0 = gen_range(c.near_z, c.far_z);
-        let life = f64::from(gen_range(c.life_min, c.life_max) / life_rate);
+            * (c.min_width_ratio + (1.0 - c.min_width_ratio) * draw(Draw::Width).unit().powf(1.2));
+        let z0 = draw(Draw::Depth).range(c.near_z, c.far_z);
+        let life = f64::from(draw(Draw::Life).range(c.life_min, c.life_max) / life_rate);
         WallRect {
             side,
             z0,
@@ -243,7 +277,7 @@ impl Walls {
 
     /// Tries random placements until one keeps every merged shape within
     /// `pace.max_cluster` rectangles. Returns `None` (spawn skipped) if none fit.
-    fn spawn_fitting(&self, side: Side, born: f64, pace: Pace) -> Option<WallRect> {
+    fn spawn_fitting(&self, side: Side, spawn: Key, born: f64, pace: Pace) -> Option<WallRect> {
         let spans: Vec<(f32, f32)> = self
             .rects
             .iter()
@@ -251,7 +285,7 @@ impl Walls {
             .map(|r| (r.z0, r.z1))
             .collect();
         (0..self.cfg.placement_attempts)
-            .map(|_| self.spawn(side, born, pace.life_rate))
+            .map(|a| self.spawn(side, spawn.with(a as u64), born, pace.life_rate))
             .find(|r| cluster_size_with(&spans, (r.z0, r.z1)) <= usize::from(pace.max_cluster))
     }
 
@@ -260,12 +294,15 @@ impl Walls {
         let dt = f64::from(dt);
         self.time += dt;
         self.spawn_clock += dt * f64::from(pace.spawn_rate);
-        for (i, side) in Side::BOTH.into_iter().enumerate() {
+        for side in Side::BOTH {
+            let i = side.index();
             while self.next_spawn[i] <= self.spawn_clock {
-                if let Some(rect) = self.spawn_fitting(side, self.time, pace) {
+                let spawn = spawn_key(self.key, side, self.spawn_no[i]);
+                if let Some(rect) = self.spawn_fitting(side, spawn, self.time, pace) {
                     self.rects.push(rect);
                 }
-                self.next_spawn[i] += self.gap();
+                self.spawn_no[i] += 1;
+                self.next_spawn[i] += self.gap(spawn_key(self.key, side, self.spawn_no[i]));
             }
         }
         let now = self.time;
@@ -323,7 +360,21 @@ fn cluster_size_with(spans: &[(f32, f32)], new: (f32, f32)) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::cluster_size_with;
+    use super::{Pace, WallConfig, Walls, cluster_size_with};
+
+    fn run(seed: u64) -> Walls {
+        let mut walls = Walls::new(WallConfig::default(), seed);
+        walls.prewarm(1200, 1.0 / 120.0, Pace::uniform(1.5, 3));
+        walls
+    }
+
+    #[test]
+    fn same_seed_same_walls() {
+        let (a, b) = (run(42), run(42));
+        assert!(a.count() > 0);
+        assert_eq!(a.rects, b.rects);
+        assert_ne!(a.rects, run(43).rects);
+    }
 
     #[test]
     fn isolated_span_is_alone() {
