@@ -70,11 +70,14 @@ grouped by area. A few useful ones:
 trippy-bw-visuals --accel --max-rate 4            # start accelerating, cap at 4×
 trippy-bw-visuals --spiral-speed 0.25 --spiral-twist 2
 trippy-bw-visuals --spawns 14 --life-max 2        # busier walls
-trippy-bw-visuals --seed 42                       # repeatable layout
+trippy-bw-visuals --seed 42                       # repeatable show
 ```
 
-With the same seed and settings, the opening frame is identical. After that,
-runs drift apart, because the simulation follows real frame timing.
+The same seed and flags play the same show, frame for frame, as long as
+nothing is changed with the keys during the run. The simulation runs in fixed
+120 Hz ticks whatever the frame rate, so a recording made with `--record` is
+reproducible too. Exact matches are only guaranteed on the same build and
+machine.
 
 ## Recording
 

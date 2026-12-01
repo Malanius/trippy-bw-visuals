@@ -27,7 +27,8 @@ pub struct Args {
     #[command(flatten)]
     pub record: RecordArgs,
 
-    /// Random seed (shown in the HUD; random if omitted).
+    /// Random seed. The same seed and flags replay the same show (shown in the
+    /// HUD; random if omitted).
     #[arg(long)]
     pub seed: Option<u64>,
 

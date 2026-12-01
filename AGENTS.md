@@ -32,7 +32,8 @@ Don't merge or revive it.
 
 - `src/main.rs`: window config and the frame loop.
 - `src/app.rs`: `App` owns everything; per frame `handle_input` → `advance`
-  → `draw`.
+  → `draw`. `advance` runs whole fixed 120 Hz ticks; never feed the real
+  frame time into the simulation, or same-seed runs stop matching.
 - `src/projection.rs`: world-to-canvas projection. The corridor is a tube with
   walls at x = ±1, floor/ceiling at y = ∓1, focal length 1, near edge at z = 1,
   floor end at z = 3.
@@ -44,6 +45,9 @@ Don't merge or revive it.
 - `src/walls.rs`: rectangle spawning (Poisson process per wall on a
   rate-scaled clock), the merged-shape cap, crowding, and drawing.
 - `src/tempo.rs`: rate, acceleration curve, multipliers.
+- `src/rng.rs`: stateless seeded randomness. Every value is a hash of the
+  seed and the event it's for (wall, spawn number, attempt, purpose); don't
+  introduce a shared sequential generator.
 - `src/record.rs`: `Recording` (one clip) and `Recorder` (lifecycle, fixed-step
   pacing, length limit).
 - `src/hud.rs`: overlay drawn on the window only.
@@ -69,7 +73,8 @@ Don't merge or revive it.
 `--screenshot <path>` renders one frame and exits, writing the canvas to
 `<path>` and the actual window (HUD included) to `<path>.window.png`. Check the
 window image for orientation, not just the canvas. Use `--seed` for comparable
-frames. For motion or acceleration, record a short clip, for example
+frames. To check determinism, record the same seeded clip twice as PNGs and
+compare the frames' hashes. For motion or acceleration, record a short clip, for example
 `--accel --accel-strength 1 --record --record-seconds 6 --record-format png`,
 and inspect frames.
 
