@@ -115,6 +115,8 @@ once the file is saved:
 ```console
 just record 30 gif                # 30 s GIF
 just record-accel 120             # 2 min MP4, accelerating with crowding
+just instagram-reel 90 --seed 1   # 9:16 Reel, reaching max speed at 75 s
+just instagram-feed 90 --seed 1   # same show as a 4:5 feed post
 ```
 
 ## Development
