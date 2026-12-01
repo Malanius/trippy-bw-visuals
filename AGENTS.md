@@ -55,7 +55,10 @@ Don't merge or revive it.
   seed and the event it's for (wall, spawn number, attempt, purpose); don't
   introduce a shared sequential generator.
 - `src/record.rs`: `Recording` (one clip) and `Recorder` (lifecycle, fixed-step
-  pacing, length limit).
+  pacing, length limit). Clips are named from `ClipInfo` (built by
+  `App::clip_info`); the writer thread appends the length and writes the
+  `.txt` metadata once the clip is done. Keys in `app::SETTING_KEYS` mark a
+  run as no longer replayable from its command line.
 - `src/hud.rs`: overlay drawn on the window only.
 - `src/cli.rs`: clap options, grouped into flattened sections.
 

@@ -95,6 +95,20 @@ control) and the terminal prints each file's path once it's written. Only the
 scene is recorded; the HUD and the red `REC` indicator never appear in the
 output.
 
+Each clip is named after its local start time and what it shows, with its
+length added once it's saved:
+
+```text
+trippy_2026-12-01_16-42-07_seed1_9x16_accel_crowd_90s.mp4
+trippy_2026-12-01_16-50-13_seed1_1x1_rate2.5_accel_from75s_20s.mp4
+```
+
+The seed and aspect are always there. The start rate shows when it isn't 1,
+`accel` and `crowd` when they're on, and `from…s` when the clip started partway
+through the run. Next to each clip, a `.txt` file lists every setting, the full
+command line, and how to replay the clip exactly (or that it can't be, if
+settings were changed with keys).
+
 | Format | Flag | Default output |
 |---|---|---|
 | MP4 | default | 1080 px short side, 60 fps, H.264 |

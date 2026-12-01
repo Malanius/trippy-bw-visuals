@@ -7,6 +7,7 @@ repository = "https://github.com/Malanius/trippy-bw-visuals"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+jiff = "1.0.3"
 macroquad = "0.4.16"
 
 [lints.rust]

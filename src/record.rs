@@ -6,14 +6,18 @@
 //! encoding falls behind, the render loop waits instead of piling up memory.
 //! The main loop runs a fixed timestep while recording, so a slow frame never
 //! drops or stretches time in the output.
+//!
+//! Clips are named after the local start time and the show
+//! (`trippy_2026-12-01_16-42-07_seed1_9x16_accel_crowd`), and get their length
+//! appended once finished (`…_90s.mp4`), next to a `.txt` file describing
+//! everything needed to replay them.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::ValueEnum;
 
@@ -65,26 +69,106 @@ pub struct RecordOptions {
     pub dir: PathBuf,
 }
 
+/// What a clip shows, for its filename and metadata file.
+pub struct ClipInfo {
+    /// Filename part after the timestamp, from [`clip_tags`].
+    pub tags: String,
+    /// `key: value` lines describing the show.
+    pub details: Vec<(&'static str, String)>,
+    /// The command line the app was started with.
+    pub command: String,
+    /// `--seed N` if the command lacks it (the seed was random).
+    pub seed_flag: Option<String>,
+    /// Whether settings were already changed with keys before the clip.
+    pub keys_used: bool,
+    /// Simulation time when the clip starts, in seconds.
+    pub start_secs: f64,
+}
+
+/// Filename tags for a clip: seed and aspect always; the start rate if not 1,
+/// acceleration and crowding if on, and the start point if not the beginning.
+pub fn clip_tags(
+    seed: u64,
+    aspect: Aspect,
+    rate: f32,
+    accelerating: bool,
+    crowding: bool,
+    start_secs: f64,
+) -> String {
+    let mut tags = format!("seed{seed}_{}x{}", aspect.w, aspect.h);
+    let rate = short_num(f64::from(rate), 2);
+    if rate != "1" {
+        let _ = write!(tags, "_rate{rate}");
+    }
+    if accelerating {
+        tags.push_str("_accel");
+    }
+    if crowding {
+        tags.push_str("_crowd");
+    }
+    let from = short_num(start_secs, 1);
+    if from != "0" {
+        let _ = write!(tags, "_from{from}s");
+    }
+    tags
+}
+
+/// `v` with at most `decimals` decimals, trailing zeros dropped: 2.50 -> "2.5".
+pub fn short_num(v: f64, decimals: usize) -> String {
+    let s = format!("{v:.decimals$}");
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
+}
+
+enum Msg {
+    Frame(Vec<u8>),
+    /// Sent when the clip is stopped normally; `keys_used` says whether
+    /// settings were changed with keys while recording.
+    End {
+        keys_used: bool,
+    },
+}
+
 /// One clip being written.
 pub struct Recording {
-    tx: SyncSender<Vec<u8>>,
+    tx: SyncSender<Msg>,
     handle: JoinHandle<()>,
     pub path: PathBuf,
     pub fps: u16,
     pub frames: u32,
+    /// Settings were changed with keys during this clip.
+    keys_used: bool,
 }
 
 enum Sink {
-    Ffmpeg(Child, ChildStdin),
+    /// The process, its input, and the file it writes.
+    Ffmpeg(Child, ChildStdin, PathBuf),
+    /// Directory of numbered frames.
     Png(PathBuf),
+}
+
+/// Everything the writer thread needs to name and describe the finished clip.
+struct Finalize {
+    dir: PathBuf,
+    format: Format,
+    stem: String,
+    fps: u16,
+    size: (u16, u16),
+    recorded: String,
+    info: ClipInfo,
 }
 
 impl Recording {
     /// Starts a recording of RGBA frames of the canvas size `native` (w, h).
-    pub fn start(opts: &RecordOptions, native: (u16, u16)) -> Result<Self, String> {
+    pub fn start(opts: &RecordOptions, native: (u16, u16), info: ClipInfo) -> Result<Self, String> {
         std::fs::create_dir_all(&opts.dir)
             .map_err(|e| format!("can't create {}: {e}", opts.dir.display()))?;
-        let stem = unique_stem(&opts.dir, opts.format);
+        let now = jiff::ZonedDateTime::now();
+        let base = format!("trippy_{}_{}", now.strftime("%Y-%m-%d_%H-%M-%S"), info.tags);
+        let stem = free_stem(&opts.dir, opts.format, &base);
         let fps = opts.fps.unwrap_or(opts.format.default_fps());
         let short = opts
             .size
@@ -98,7 +182,7 @@ impl Recording {
         let (sink, path) = if let Ok(Some((child, stdin, path))) =
             spawn_ffmpeg(opts.format, fps, native, size, &opts.dir.join(&stem))
         {
-            (Sink::Ffmpeg(child, stdin), path)
+            (Sink::Ffmpeg(child, stdin, path.clone()), path)
         } else {
             if opts.format != Format::Png {
                 eprintln!("ffmpeg not available, recording PNG frames instead");
@@ -109,33 +193,19 @@ impl Recording {
             (Sink::Png(dir.clone()), dir)
         };
 
-        let (tx, rx) = sync_channel::<Vec<u8>>(4);
-        let out = path.clone();
-        let handle = thread::spawn(move || match sink {
-            Sink::Ffmpeg(mut child, mut stdin) => {
-                for frame in rx {
-                    if let Err(e) = stdin.write_all(&frame) {
-                        eprintln!("recording: ffmpeg stopped accepting frames: {e}");
-                        break;
-                    }
-                }
-                drop(stdin);
-                match child.wait() {
-                    Ok(s) if s.success() => println!("recording saved: {}", out.display()),
-                    Ok(s) => eprintln!("recording: ffmpeg exited with {s}"),
-                    Err(e) => eprintln!("recording: waiting for ffmpeg failed: {e}"),
-                }
-            }
-            Sink::Png(dir) => {
-                for (i, bytes) in rx.into_iter().enumerate() {
-                    let img = Image {
-                        bytes,
-                        width: native.0,
-                        height: native.1,
-                    };
-                    img.export_png(&dir.join(format!("frame_{i:05}.png")).to_string_lossy());
-                }
-                println!("recording saved: {}", out.display());
+        let (tx, rx) = sync_channel::<Msg>(4);
+        let fin = Finalize {
+            dir: opts.dir.clone(),
+            format: opts.format,
+            stem,
+            fps,
+            size,
+            recorded: now.strftime("%Y-%m-%d %H:%M:%S %:z").to_string(),
+            info,
+        };
+        let handle = thread::spawn(move || {
+            if let Some(written) = write_frames(sink, &rx, native) {
+                fin.finish(&written);
             }
         });
 
@@ -145,13 +215,14 @@ impl Recording {
             path,
             fps,
             frames: 0,
+            keys_used: false,
         })
     }
 
     /// Queues one RGBA frame. Blocks briefly if the encoder is behind.
     /// Returns `false` if the writer has stopped (e.g. ffmpeg exited).
     pub fn push(&mut self, rgba: Vec<u8>) -> bool {
-        if self.tx.send(rgba).is_ok() {
+        if self.tx.send(Msg::Frame(rgba)).is_ok() {
             self.frames += 1;
             true
         } else {
@@ -170,8 +241,179 @@ impl Recording {
     /// Closes the stream. Encoding finishes in the background; join the
     /// returned handle before exiting so the file is complete.
     pub fn finish(self) -> JoinHandle<()> {
+        // Fails only if the writer already stopped, which it has reported.
+        let _ = self.tx.send(Msg::End {
+            keys_used: self.keys_used,
+        });
         drop(self.tx);
         self.handle
+    }
+}
+
+/// What the writer thread produced, if it finished cleanly.
+struct Written {
+    path: PathBuf,
+    frames: u32,
+    keys_used: bool,
+}
+
+/// Writes frames until the clip ends. Returns `None` if writing failed or the
+/// clip ended without being stopped normally (errors are printed).
+fn write_frames(sink: Sink, rx: &Receiver<Msg>, native: (u16, u16)) -> Option<Written> {
+    let mut frames = 0u32;
+    let mut keys_used = None;
+    match sink {
+        Sink::Ffmpeg(mut child, mut stdin, path) => {
+            for msg in rx {
+                match msg {
+                    Msg::Frame(frame) => {
+                        if let Err(e) = stdin.write_all(&frame) {
+                            eprintln!("recording: ffmpeg stopped accepting frames: {e}");
+                            break;
+                        }
+                        frames += 1;
+                    }
+                    Msg::End { keys_used: k } => keys_used = Some(k),
+                }
+            }
+            drop(stdin);
+            match child.wait() {
+                Ok(s) if s.success() => {}
+                Ok(s) => {
+                    eprintln!("recording: ffmpeg exited with {s}");
+                    return None;
+                }
+                Err(e) => {
+                    eprintln!("recording: waiting for ffmpeg failed: {e}");
+                    return None;
+                }
+            }
+            Some(Written {
+                path,
+                frames,
+                keys_used: keys_used?,
+            })
+        }
+        Sink::Png(dir) => {
+            for msg in rx {
+                match msg {
+                    Msg::Frame(bytes) => {
+                        let img = Image {
+                            bytes,
+                            width: native.0,
+                            height: native.1,
+                        };
+                        img.export_png(
+                            &dir.join(format!("frame_{frames:05}.png")).to_string_lossy(),
+                        );
+                        frames += 1;
+                    }
+                    Msg::End { keys_used: k } => keys_used = Some(k),
+                }
+            }
+            Some(Written {
+                path: dir,
+                frames,
+                keys_used: keys_used?,
+            })
+        }
+    }
+}
+
+impl Finalize {
+    /// Appends the length to the clip's name and writes its metadata file.
+    fn finish(self, written: &Written) {
+        let secs = f64::from(written.frames) / f64::from(self.fps);
+        let base = format!("{}_{}s", self.stem, short_num(secs, 1));
+        let stem = free_stem(&self.dir, self.format, &base);
+        let path = match self.format.extension() {
+            Some(ext) => self.dir.join(format!("{stem}.{ext}")),
+            None => self.dir.join(&stem),
+        };
+        let path = match std::fs::rename(&written.path, &path) {
+            Ok(()) => path,
+            Err(e) => {
+                eprintln!("recording: couldn't rename {}: {e}", written.path.display());
+                written.path.clone()
+            }
+        };
+        let meta = self.dir.join(format!("{stem}.txt"));
+        match std::fs::write(&meta, self.describe(&path, written, secs)) {
+            Ok(()) => println!(
+                "recording saved: {} (details in {})",
+                path.display(),
+                meta.display()
+            ),
+            Err(e) => {
+                println!("recording saved: {}", path.display());
+                eprintln!("recording: couldn't write {}: {e}", meta.display());
+            }
+        }
+    }
+
+    fn describe(&self, path: &Path, written: &Written, secs: f64) -> String {
+        let info = &self.info;
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let format = match self.format {
+            Format::Png => "PNG frames".to_string(),
+            f => f.extension().unwrap_or_default().to_uppercase(),
+        };
+        let mut lines: Vec<(&str, String)> = vec![
+            ("file", name),
+            ("recorded", self.recorded.clone()),
+            ("version", env!("CARGO_PKG_VERSION").to_string()),
+            (
+                "video",
+                format!(
+                    "{format}, {}x{}, {} fps",
+                    self.size.0, self.size.1, self.fps
+                ),
+            ),
+            (
+                "length",
+                format!("{} s ({} frames)", short_num(secs, 2), written.frames),
+            ),
+            (
+                "starts",
+                format!("{} s into the show", short_num(info.start_secs, 3)),
+            ),
+        ];
+        lines.extend(info.details.iter().cloned());
+        lines.push(("command", info.command.clone()));
+        let replay = if info.keys_used || written.keys_used {
+            "not exact: settings were changed with keys during the run".to_string()
+        } else {
+            let mut how = String::from("identical with the command above");
+            if let Some(flag) = &info.seed_flag {
+                let _ = write!(how, " plus {flag}");
+            }
+            if info.start_secs > 0.0 {
+                let _ = write!(
+                    how,
+                    ", recording {} s from {} s in",
+                    short_num(secs, 2),
+                    short_num(info.start_secs, 3)
+                );
+            } else {
+                let _ = write!(
+                    how,
+                    ", recording {} s from the start (--record --record-seconds {})",
+                    short_num(secs, 2),
+                    short_num(secs, 2)
+                );
+            }
+            how
+        };
+        lines.push(("replay", replay));
+
+        let width = lines.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+        let mut out = String::from("# trippy-bw-visuals recording\n");
+        for (k, v) in lines {
+            let _ = writeln!(out, "{:width$}  {v}", format!("{k}:"), width = width + 1);
+        }
+        out
     }
 }
 
@@ -217,9 +459,9 @@ impl Recorder {
 
     /// Starts a new clip. Errors are also printed, so callers that can carry
     /// on (the R key) may ignore them.
-    pub fn start(&mut self) -> Result<(), String> {
+    pub fn start(&mut self, info: ClipInfo) -> Result<(), String> {
         self.acc = 0.0;
-        match Recording::start(&self.opts, self.native) {
+        match Recording::start(&self.opts, self.native, info) {
             Ok(r) => {
                 println!("recording to {}", r.path.display());
                 self.current = Some(r);
@@ -238,12 +480,11 @@ impl Recorder {
         }
     }
 
-    pub fn toggle(&mut self) {
-        if self.current.is_some() {
-            self.stop();
-        } else {
-            // Already reported; the app keeps running without recording.
-            let _ = self.start();
+    /// Notes that settings were changed with keys, so the clip being
+    /// recorded can't be replayed from the command line alone.
+    pub fn note_keys_used(&mut self) {
+        if let Some(r) = self.current.as_mut() {
+            r.keys_used = true;
         }
     }
 
@@ -300,16 +541,6 @@ impl Recorder {
     }
 }
 
-/// A file/directory name in `dir` that no earlier clip uses: a millisecond
-/// timestamp, plus a counter on the rare clash, so restarting a recording
-/// quickly never overwrites the previous clip.
-fn unique_stem(dir: &Path, format: Format) -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    free_stem(dir, format, &format!("trippy-{millis}"))
-}
-
 /// `base`, or `base-2`, `base-3`, … whichever is not yet taken in `dir`.
 fn free_stem(dir: &Path, format: Format, base: &str) -> String {
     let taken = |stem: &str| match format.extension() {
@@ -337,7 +568,10 @@ fn spawn_ffmpeg(
     let Some(ext) = format.extension() else {
         return Ok(None);
     };
-    let path = stem.with_extension(ext);
+    // Not `with_extension`: stems may contain dots (`rate2.5`).
+    let mut path = stem.as_os_str().to_owned();
+    path.push(format!(".{ext}"));
+    let path = PathBuf::from(path);
     // GL readback rows are bottom-up (macroquad's export_png flips them for
     // PNGs), so flip here too.
     let mut filters = String::from("vflip");
@@ -375,7 +609,31 @@ fn spawn_ffmpeg(
 
 #[cfg(test)]
 mod tests {
-    use super::{Format, free_stem};
+    use super::{Format, clip_tags, free_stem, short_num};
+    use crate::aspect::Aspect;
+
+    #[test]
+    fn short_num_trims_zeros() {
+        assert_eq!(short_num(2.5, 2), "2.5");
+        assert_eq!(short_num(1.0, 2), "1");
+        assert_eq!(short_num(0.999, 2), "1");
+        assert_eq!(short_num(75.25, 1), "75.2");
+        assert_eq!(short_num(90.0, 0), "90");
+    }
+
+    #[test]
+    fn tags_only_mention_what_differs() {
+        let reel = Aspect { w: 9, h: 16 };
+        assert_eq!(clip_tags(1, reel, 1.0, false, false, 0.0), "seed1_9x16");
+        assert_eq!(
+            clip_tags(1, reel, 1.0, true, true, 0.0),
+            "seed1_9x16_accel_crowd"
+        );
+        assert_eq!(
+            clip_tags(42, Aspect::SQUARE, 2.5, true, false, 75.0),
+            "seed42_1x1_rate2.5_accel_from75s"
+        );
+    }
 
     #[test]
     fn free_stem_skips_existing_files_and_dirs() {

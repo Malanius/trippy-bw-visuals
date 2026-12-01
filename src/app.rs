@@ -7,7 +7,7 @@ use crate::cli::Args;
 use crate::corridor;
 use crate::hud;
 use crate::projection::Projector;
-use crate::record::{Capture, Recorder};
+use crate::record::{Capture, ClipInfo, Recorder, clip_tags, short_num};
 use crate::spiral::Spiral;
 use crate::tempo::Tempo;
 use crate::walls::{Crowding, Pace, Walls};
@@ -54,6 +54,15 @@ pub struct App {
 
     /// Simulation time owed but not yet ticked, in ticks.
     pending_ticks: f64,
+    /// Ticks simulated since the first frame.
+    ticks: u64,
+    /// Settings were changed with keys at some point, so the command line
+    /// alone no longer replays the show.
+    keys_used: bool,
+    /// The command line, for recording metadata.
+    command: String,
+    /// `--seed` was given; otherwise replaying needs it added.
+    seed_given: bool,
 
     view: View,
     recorder: Recorder,
@@ -82,7 +91,10 @@ impl App {
         let mut canvas_cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, w, h));
         canvas_cam.render_target = Some(canvas.clone());
 
-        let seed = args.seed.unwrap_or_else(|| miniquad::date::now().to_bits());
+        // Random seeds stay short, so they read well in the HUD and filenames.
+        let seed = args
+            .seed
+            .unwrap_or_else(|| miniquad::date::now().to_bits() % 1_000_000);
 
         let t = &args.tempo;
         let tempo = Tempo {
@@ -101,13 +113,9 @@ impl App {
         let mut walls = Walls::new(wall_cfg, seed);
         walls.prewarm(PREWARM_TICKS, TICK, Pace::uniform(tempo.rate, base_cap));
 
-        let mut recorder =
-            Recorder::new(args.record.options(), (cw, ch), args.record.record_seconds);
-        if args.record.record {
-            recorder.start()?;
-        }
+        let recorder = Recorder::new(args.record.options(), (cw, ch), args.record.record_seconds);
 
-        Ok(Self {
+        let mut app = Self {
             canvas,
             canvas_cam,
             aspect: args.aspect,
@@ -119,6 +127,10 @@ impl App {
             crowding: args.walls.crowding(),
             base_cap,
             pending_ticks: 0.0,
+            ticks: 0,
+            keys_used: false,
+            command: command_line(),
+            seed_given: args.seed.is_some(),
             view: View {
                 show_hud: !args.no_hud,
                 ..View::default()
@@ -127,7 +139,76 @@ impl App {
             quit_after_record: args.record.record,
             screenshot: args.screenshot,
             exit_code: 0,
-        })
+        };
+        if args.record.record {
+            let info = app.clip_info();
+            app.recorder.start(info)?;
+        }
+        Ok(app)
+    }
+
+    /// Describes the show from this moment, for a clip starting now.
+    fn clip_info(&self) -> ClipInfo {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "tick counts stay far below 2^52"
+        )]
+        let start_secs = self.ticks as f64 / TICK_HZ;
+        let t = &self.tempo;
+        let c = &self.crowding;
+        let s = &self.spiral;
+        let on_off = |on: bool| if on { "on" } else { "off" };
+        let num = |v: f32| short_num(f64::from(v), 5);
+        ClipInfo {
+            tags: clip_tags(
+                self.seed,
+                self.aspect,
+                t.rate,
+                t.accelerating,
+                c.enabled,
+                start_secs,
+            ),
+            details: vec![
+                ("seed", self.seed.to_string()),
+                ("aspect", self.aspect.to_string()),
+                ("rate", format!("{} (max {})", num(t.rate), num(t.max_rate))),
+                (
+                    "acceleration",
+                    format!(
+                        "{} (strength {}, curve {})",
+                        on_off(t.accelerating),
+                        num(t.strength),
+                        num(t.curve)
+                    ),
+                ),
+                (
+                    "crowding",
+                    format!(
+                        "{} (cap follow {}, density follow {})",
+                        on_off(c.enabled),
+                        num(c.cap_follow),
+                        num(c.density_follow)
+                    ),
+                ),
+                (
+                    "spiral",
+                    format!(
+                        "{} rad/s, twist {}, {}",
+                        num(s.speed),
+                        num(s.twist),
+                        if s.linked {
+                            format!("linked to the rate (follow {})", num(s.follow))
+                        } else {
+                            "unlinked".to_string()
+                        }
+                    ),
+                ),
+            ],
+            command: self.command.clone(),
+            seed_flag: (!self.seed_given).then(|| format!("--seed {}", self.seed)),
+            keys_used: self.keys_used,
+            start_secs,
+        }
     }
 
     /// Applies key presses. Returns `false` when the user asked to quit.
@@ -172,8 +253,19 @@ impl App {
         if is_key_pressed(KeyCode::H) {
             self.view.show_hud = !self.view.show_hud;
         }
+        // Checked before R, so a change in the same frame counts as made
+        // before the clip starts.
+        if SETTING_KEYS.iter().any(|&k| is_key_pressed(k)) {
+            self.keys_used = true;
+            self.recorder.note_keys_used();
+        }
         if is_key_pressed(KeyCode::R) {
-            self.recorder.toggle();
+            if self.recorder.current().is_some() {
+                self.recorder.stop();
+            } else {
+                // Already reported; the app keeps running without recording.
+                let _ = self.recorder.start(self.clip_info());
+            }
         }
         if is_key_pressed(KeyCode::F) {
             self.view.fullscreen = !self.view.fullscreen;
@@ -209,6 +301,7 @@ impl App {
 
     /// One fixed simulation step.
     fn tick(&mut self) {
+        self.ticks += 1;
         self.tempo.update(TICK);
         let spiral_mult = self.spiral.multiplier(&self.tempo);
         self.spiral.update(TICK, spiral_mult);
@@ -286,6 +379,46 @@ impl App {
         self.recorder.finish_all();
         self.exit_code
     }
+}
+
+/// Keys that change the show; using one means the command line alone no
+/// longer replays it.
+const SETTING_KEYS: [KeyCode; 10] = [
+    KeyCode::A,
+    KeyCode::Up,
+    KeyCode::Down,
+    KeyCode::Period,
+    KeyCode::Comma,
+    KeyCode::Key0,
+    KeyCode::RightBracket,
+    KeyCode::LeftBracket,
+    KeyCode::S,
+    KeyCode::C,
+];
+
+/// The command line as typed, shell-quoted where needed, with the program
+/// shown by its file name.
+fn command_line() -> String {
+    std::env::args()
+        .enumerate()
+        .map(|(i, arg)| {
+            if i == 0 {
+                return std::path::Path::new(&arg)
+                    .file_name()
+                    .map_or(arg.clone(), |n| n.to_string_lossy().into_owned());
+            }
+            let plain = !arg.is_empty()
+                && arg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_./:=+,".contains(c));
+            if plain {
+                arg
+            } else {
+                format!("'{}'", arg.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Largest centred rectangle of the canvas's aspect that fits the window.
