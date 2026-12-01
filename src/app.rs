@@ -15,8 +15,20 @@ use crate::walls::{Crowding, Pace, Walls};
 /// scaled into the window, so the look (and exports) are resolution-stable.
 pub const CANVAS_SIZE: u16 = 1080;
 
-/// Longest simulation step taken for a single frame, in seconds.
+/// Longest stretch of real time one frame may advance the scene by, in seconds.
 const MAX_FRAME_TIME: f32 = 0.1;
+
+/// Simulation ticks per second. The scene always advances in ticks of exactly
+/// [`TICK`], however long frames take, so the same seed and flags replay the
+/// same show.
+const TICK_HZ: f64 = 120.0;
+const TICK: f32 = 1.0 / 120.0;
+/// Slack when counting due ticks, so that, say, a 1/60 s recording step counts
+/// as exactly two ticks despite float rounding.
+const TICK_SLACK: f64 = 1e-6;
+/// How long the walls are simulated before the first frame (5 s), so they
+/// start populated.
+const PREWARM_TICKS: u32 = 600;
 
 /// Window-level toggles.
 #[derive(Default)]
@@ -37,6 +49,9 @@ pub struct App {
     walls: Walls,
     crowding: Crowding,
     base_cap: u16,
+
+    /// Simulation time owed but not yet ticked, in ticks.
+    pending_ticks: f64,
 
     view: View,
     recorder: Recorder,
@@ -81,7 +96,7 @@ impl App {
         let wall_cfg = args.walls.config();
         let base_cap = wall_cfg.max_cluster;
         let mut walls = Walls::new(wall_cfg);
-        walls.prewarm(5.0, Pace::uniform(tempo.rate, base_cap));
+        walls.prewarm(PREWARM_TICKS, TICK, Pace::uniform(tempo.rate, base_cap));
 
         let mut recorder = Recorder::new(
             args.record.options(),
@@ -102,6 +117,7 @@ impl App {
             walls,
             crowding: args.walls.crowding(),
             base_cap,
+            pending_ticks: 0.0,
             view: View {
                 show_hud: !args.no_hud,
                 ..View::default()
@@ -165,28 +181,38 @@ impl App {
         true
     }
 
-    /// Steps the simulation for this frame.
+    /// Advances the simulation by the ticks this frame owes.
     pub fn advance(&mut self) -> Frame {
         // One cap for everything: after a stall (window drag, suspend, the
-        // first frame after startup) the spiral, tempo and walls all advance
-        // by the same short step instead of jumping.
+        // first frame after startup) the scene advances by a short stretch
+        // instead of jumping.
         let frame_time = get_frame_time().min(MAX_FRAME_TIME);
         let (dt, capture) = if self.view.paused {
             (0.0, false)
         } else {
             self.recorder.advance(frame_time)
         };
-        self.tempo.update(dt);
-        let spiral_mult = self.spiral.multiplier(&self.tempo);
-        self.spiral.update(dt, spiral_mult);
+        self.pending_ticks += f64::from(dt) * TICK_HZ;
+        while self.pending_ticks >= 1.0 - TICK_SLACK {
+            self.tick();
+            self.pending_ticks -= 1.0;
+        }
         let (pace, density) = self.crowding.pace(&self.tempo, self.base_cap);
-        self.walls.update(dt, pace);
         Frame {
             capture,
             pace,
             density,
-            spiral_mult,
+            spiral_mult: self.spiral.multiplier(&self.tempo),
         }
+    }
+
+    /// One fixed simulation step.
+    fn tick(&mut self) {
+        self.tempo.update(TICK);
+        let spiral_mult = self.spiral.multiplier(&self.tempo);
+        self.spiral.update(TICK, spiral_mult);
+        let (pace, _) = self.crowding.pace(&self.tempo, self.base_cap);
+        self.walls.update(TICK, pace);
     }
 
     /// Renders the canvas, shows it in the window, and handles capture.

@@ -201,13 +201,10 @@ impl Walls {
         walls
     }
 
-    /// Runs the simulation for `secs` so the walls start populated instead of empty.
-    pub fn prewarm(&mut self, secs: f32, pace: Pace) {
-        let step = 1.0 / 60.0;
-        let mut t = 0.0;
-        while t < secs {
-            self.update(step, pace);
-            t += step;
+    /// Runs `ticks` steps of `dt` so the walls start populated instead of empty.
+    pub fn prewarm(&mut self, ticks: u32, dt: f32, pace: Pace) {
+        for _ in 0..ticks {
+            self.update(dt, pace);
         }
     }
 
@@ -258,8 +255,7 @@ impl Walls {
             .find(|r| cluster_size_with(&spans, (r.z0, r.z1)) <= usize::from(pace.max_cluster))
     }
 
-    /// Advances time by `dt`. The caller keeps `dt` short (see
-    /// `app::MAX_FRAME_TIME`), so a stalled frame doesn't spawn a burst.
+    /// Advances time by `dt`, one fixed simulation tick.
     pub fn update(&mut self, dt: f32, pace: Pace) {
         let dt = f64::from(dt);
         self.time += dt;
