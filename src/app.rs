@@ -2,6 +2,7 @@
 
 use macroquad::prelude::*;
 
+use crate::aspect::Aspect;
 use crate::cli::Args;
 use crate::corridor;
 use crate::hud;
@@ -11,9 +12,9 @@ use crate::spiral::Spiral;
 use crate::tempo::Tempo;
 use crate::walls::{Crowding, Pace, Walls};
 
-/// Internal square canvas resolution. Everything renders here first, then gets
+/// Short side of the internal canvas. Everything renders here first, then gets
 /// scaled into the window, so the look (and exports) are resolution-stable.
-pub const CANVAS_SIZE: u16 = 1080;
+const CANVAS_SHORT: u16 = 1080;
 
 /// Longest stretch of real time one frame may advance the scene by, in seconds.
 const MAX_FRAME_TIME: f32 = 0.1;
@@ -41,6 +42,7 @@ struct View {
 pub struct App {
     canvas: RenderTarget,
     canvas_cam: Camera2D,
+    aspect: Aspect,
     proj: Projector,
     seed: u64,
 
@@ -73,10 +75,11 @@ pub struct Frame {
 impl App {
     /// Fails only if `--record` was given and the recording can't start.
     pub fn new(args: Args) -> Result<Self, String> {
-        let canvas = render_target_msaa(u32::from(CANVAS_SIZE), u32::from(CANVAS_SIZE));
+        let (cw, ch) = args.aspect.fit(CANVAS_SHORT);
+        let canvas = render_target_msaa(u32::from(cw), u32::from(ch));
         canvas.texture.set_filter(FilterMode::Linear);
-        let size = f32::from(CANVAS_SIZE);
-        let mut canvas_cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, size, size));
+        let (w, h) = (f32::from(cw), f32::from(ch));
+        let mut canvas_cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, w, h));
         canvas_cam.render_target = Some(canvas.clone());
 
         let seed = args.seed.unwrap_or_else(|| miniquad::date::now().to_bits());
@@ -92,16 +95,17 @@ impl App {
         };
         let s = &args.spiral;
         let spiral = Spiral::new(s.speed, s.twist, s.follow, !s.unlinked);
-        let wall_cfg = args.walls.config();
+        let proj = Projector::new(w, h);
+        let mut wall_cfg = args.walls.config();
+        // Keep the same overflow past the nearest visible wall depth, so wide
+        // frames get rectangles right up to their side edges.
+        wall_cfg.near_z *= proj.wall_near_z();
         let base_cap = wall_cfg.max_cluster;
         let mut walls = Walls::new(wall_cfg, seed);
         walls.prewarm(PREWARM_TICKS, TICK, Pace::uniform(tempo.rate, base_cap));
 
-        let mut recorder = Recorder::new(
-            args.record.options(),
-            CANVAS_SIZE,
-            args.record.record_seconds,
-        );
+        let mut recorder =
+            Recorder::new(args.record.options(), (cw, ch), args.record.record_seconds);
         if args.record.record {
             recorder.start()?;
         }
@@ -109,7 +113,8 @@ impl App {
         Ok(Self {
             canvas,
             canvas_cam,
-            proj: Projector::new(size),
+            aspect: args.aspect,
+            proj,
             seed,
             tempo,
             spiral,
@@ -224,7 +229,7 @@ impl App {
 
         set_default_camera();
         clear_background(BLACK);
-        let dst = letterbox();
+        let dst = letterbox(self.aspect);
         draw_texture_ex(
             &self.canvas.texture,
             dst.x,
@@ -286,13 +291,14 @@ impl App {
     }
 }
 
-/// Largest centred square that fits the window.
-fn letterbox() -> Rect {
-    let side = screen_width().min(screen_height());
-    Rect::new(
-        (screen_width() - side) * 0.5,
-        (screen_height() - side) * 0.5,
-        side,
-        side,
-    )
+/// Largest centred rectangle of the canvas's aspect that fits the window.
+fn letterbox(aspect: Aspect) -> Rect {
+    let ratio = f32::from(aspect.w) / f32::from(aspect.h);
+    let (sw, sh) = (screen_width(), screen_height());
+    let (w, h) = if sw / sh > ratio {
+        (sh * ratio, sh)
+    } else {
+        (sw, sw / ratio)
+    };
+    Rect::new((sw - w) * 0.5, (sh - h) * 0.5, w, h)
 }

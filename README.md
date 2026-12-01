@@ -71,7 +71,15 @@ trippy-bw-visuals --accel --max-rate 4            # start accelerating, cap at 4
 trippy-bw-visuals --spiral-speed 0.25 --spiral-twist 2
 trippy-bw-visuals --spawns 14 --life-max 2        # busier walls
 trippy-bw-visuals --seed 42                       # repeatable show
+trippy-bw-visuals --aspect 16:9                   # widescreen
 ```
+
+### Aspect ratio
+
+The square is the original view. `--aspect W:H` (for example `16:9`, `9:16`
+or `4:5`) shows more of the same corridor around it: wider frames add wall at
+the sides, taller ones add floor and ceiling. The corridor itself is never
+stretched. With `--aspect 16:9`, fullscreen (`F`) fills a 16:9 monitor.
 
 The same seed and flags play the same show, frame for frame, as long as
 nothing is changed with the keys during the run. The simulation runs in fixed
@@ -88,11 +96,13 @@ output.
 
 | Format | Flag | Default output |
 |---|---|---|
-| MP4 | default | 1080×1080, 60 fps, H.264 |
-| GIF | `--record-format gif` | 540×540, 25 fps, 32-colour palette |
-| PNG frames | `--record-format png` | 1080×1080, 60 fps, numbered files in a folder |
+| MP4 | default | 1080 px short side, 60 fps, H.264 |
+| GIF | `--record-format gif` | 540 px short side, 25 fps, 32-colour palette |
+| PNG frames | `--record-format png` | 1080 px short side, 60 fps, numbered files in a folder |
 
-`--record-fps`, `--record-size` and `--record-dir` override the defaults.
+The long side follows `--aspect`, so `--aspect 9:16` records 1080×1920.
+`--record-fps`, `--record-size` (the short side) and `--record-dir` override
+the defaults.
 
 While recording, the scene advances exactly one video frame per step. If your
 machine can't keep up in real time, the window slows down but the video stays

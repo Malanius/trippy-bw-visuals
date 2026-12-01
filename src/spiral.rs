@@ -35,7 +35,8 @@ precision highp float;
 
 varying highp vec2 canvas_pos;
 
-uniform float half_size;   // canvas size / 2
+uniform vec2 half_size;    // canvas width and height / 2
+uniform float scale;       // pixels per unit of x/z: half the short side
 uniform vec2 center;       // spiral centre on the floor, (x, z)
 uniform float angle;       // current rotation, radians
 uniform float arms;        // number of black arms
@@ -43,8 +44,8 @@ uniform float twist;       // radians of curl per world unit of radius
 
 // 1.0 = white floor, 0.0 = black arm.
 float floor_color(vec2 px) {
-    // Canvas pixel -> normalised device coords in [-1, 1], y up.
-    vec2 ndc = vec2(px.x - half_size, half_size - px.y) / half_size;
+    // Canvas pixel -> view coords, y up; [-1, 1] across the centred square.
+    vec2 ndc = vec2(px.x - half_size.x, half_size.y - px.y) / scale;
     // On the floor plane y = -1, so ndc.y = -1 / z.
     float z = -1.0 / ndc.y;
     vec2 p = vec2(ndc.x * z, z) - center;
@@ -91,7 +92,8 @@ impl Spiral {
             },
             MaterialParams {
                 uniforms: vec![
-                    UniformDesc::new("half_size", UniformType::Float1),
+                    UniformDesc::new("half_size", UniformType::Float2),
+                    UniformDesc::new("scale", UniformType::Float1),
                     UniformDesc::new("center", UniformType::Float2),
                     UniformDesc::new("angle", UniformType::Float1),
                     UniformDesc::new("arms", UniformType::Float1),
@@ -130,7 +132,8 @@ impl Spiral {
     /// Draws the floor quad with the spiral pattern.
     pub fn draw(&self, proj: Projector) {
         let m = &self.material;
-        m.set_uniform("half_size", proj.half_size());
+        m.set_uniform("half_size", proj.half());
+        m.set_uniform("scale", proj.scale());
         // Centre of the floor, which matches the reference image.
         m.set_uniform("center", vec2(0.0, f32::midpoint(NEAR_Z, FLOOR_END_Z)));
         m.set_uniform("angle", self.angle);
@@ -138,7 +141,7 @@ impl Spiral {
         m.set_uniform("twist", self.twist);
 
         gl_use_material(m);
-        corridor::draw_world_quad(proj, corridor::floor_corners(), WHITE);
+        corridor::draw_world_quad(proj, corridor::floor_corners(proj), WHITE);
         gl_use_default_material();
     }
 }

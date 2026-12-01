@@ -16,6 +16,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::ValueEnum;
+
+use crate::aspect::Aspect;
 use macroquad::texture::Image;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -44,6 +46,7 @@ impl Format {
         }
     }
 
+    /// Default short side of the output, given the canvas's short side.
     pub fn default_size(self, native: u16) -> u16 {
         match self {
             // Keeps GIFs a sensible file size.
@@ -57,6 +60,7 @@ impl Format {
 pub struct RecordOptions {
     pub format: Format,
     pub fps: Option<u16>,
+    /// Short side of the output; the long side follows the canvas aspect.
     pub size: Option<u16>,
     pub dir: PathBuf,
 }
@@ -76,13 +80,20 @@ enum Sink {
 }
 
 impl Recording {
-    /// Starts a recording of `native`×`native` RGBA frames.
-    pub fn start(opts: &RecordOptions, native: u16) -> Result<Self, String> {
+    /// Starts a recording of RGBA frames of the canvas size `native` (w, h).
+    pub fn start(opts: &RecordOptions, native: (u16, u16)) -> Result<Self, String> {
         std::fs::create_dir_all(&opts.dir)
             .map_err(|e| format!("can't create {}: {e}", opts.dir.display()))?;
         let stem = unique_stem(&opts.dir, opts.format);
         let fps = opts.fps.unwrap_or(opts.format.default_fps());
-        let size = opts.size.unwrap_or(opts.format.default_size(native));
+        let short = opts
+            .size
+            .unwrap_or(opts.format.default_size(native.0.min(native.1)));
+        let size = Aspect {
+            w: native.0,
+            h: native.1,
+        }
+        .fit(short);
 
         let (sink, path) = if let Ok(Some((child, stdin, path))) =
             spawn_ffmpeg(opts.format, fps, native, size, &opts.dir.join(&stem))
@@ -119,8 +130,8 @@ impl Recording {
                 for (i, bytes) in rx.into_iter().enumerate() {
                     let img = Image {
                         bytes,
-                        width: native,
-                        height: native,
+                        width: native.0,
+                        height: native.1,
                     };
                     img.export_png(&dir.join(format!("frame_{i:05}.png")).to_string_lossy());
                 }
@@ -179,7 +190,7 @@ pub enum Capture {
 /// pacing, the optional length limit, and encoders still finishing.
 pub struct Recorder {
     opts: RecordOptions,
-    native: u16,
+    native: (u16, u16),
     /// Stop automatically after this many seconds of footage.
     limit: Option<f64>,
     current: Option<Recording>,
@@ -189,7 +200,7 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn new(opts: RecordOptions, native: u16, limit: Option<f64>) -> Self {
+    pub fn new(opts: RecordOptions, native: (u16, u16), limit: Option<f64>) -> Self {
         Self {
             opts,
             native,
@@ -319,8 +330,8 @@ fn free_stem(dir: &Path, format: Format, base: &str) -> String {
 fn spawn_ffmpeg(
     format: Format,
     fps: u16,
-    native: u16,
-    size: u16,
+    native: (u16, u16),
+    size: (u16, u16),
     stem: &Path,
 ) -> Result<Option<(Child, ChildStdin, PathBuf)>, std::io::Error> {
     let Some(ext) = format.extension() else {
@@ -331,13 +342,13 @@ fn spawn_ffmpeg(
     // PNGs), so flip here too.
     let mut filters = String::from("vflip");
     if size != native {
-        let _ = write!(filters, ",scale={size}:{size}:flags=lanczos");
+        let _ = write!(filters, ",scale={}:{}:flags=lanczos", size.0, size.1);
     }
 
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(["-f", "rawvideo", "-pix_fmt", "rgba"])
-        .args(["-s", &format!("{native}x{native}")])
+        .args(["-s", &format!("{}x{}", native.0, native.1)])
         .args(["-r", &fps.to_string()])
         .args(["-i", "-"]);
     match format {

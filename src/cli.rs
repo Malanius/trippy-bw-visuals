@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::error::ErrorKind;
 use clap::{Args as ClapArgs, CommandFactory, Parser};
 
+use crate::aspect::Aspect;
 use crate::record::{Format, RecordOptions};
 use crate::tempo::MIN_RATE;
 use crate::walls::{Crowding, WallConfig};
@@ -26,6 +27,11 @@ pub struct Args {
 
     #[command(flatten)]
     pub record: RecordArgs,
+
+    /// Frame aspect ratio, W:H (e.g. 1:1, 16:9, 9:16, 4:5). Wider or taller
+    /// frames show more of the same corridor around the square view.
+    #[arg(long, default_value_t = Aspect::SQUARE)]
+    pub aspect: Aspect,
 
     /// Random seed. The same seed and flags replay the same show (shown in the
     /// HUD; random if omitted).
@@ -147,7 +153,8 @@ pub struct RecordArgs {
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
     pub record_fps: Option<u16>,
 
-    /// Output size in pixels (square, even) [default: 1080, 540 for gif].
+    /// Output short side in pixels (even); the long side follows --aspect
+    /// [default: 1080, 540 for gif].
     #[arg(long, value_parser = even_size)]
     pub record_size: Option<u16>,
 
@@ -245,10 +252,10 @@ fn positive_seconds(s: &str) -> Result<f64, String> {
 /// H.264 with yuv420p needs even dimensions.
 fn even_size(s: &str) -> Result<u16, String> {
     let v: u16 = s.parse().map_err(|e| format!("{e}"))?;
-    if v >= 2 && v.is_multiple_of(2) {
+    if (2..=4096).contains(&v) && v.is_multiple_of(2) {
         Ok(v)
     } else {
-        Err("must be an even number of pixels, at least 2".into())
+        Err("must be an even number of pixels, from 2 to 4096".into())
     }
 }
 
